@@ -1,5 +1,5 @@
-const API_BASE_URL = "https://dispense-footman-imprudent.ngrok-free.dev";
-// const API_BASE_URL = "";
+// const API_BASE_URL = "https://dispense-footman-imprudent.ngrok-free.dev"; // Only needed if frontend & backend are on different domains
+const API_BASE_URL = ""; // Correct for production: frontend served from same origin as API
 let pageGroups=[], currentIndex=0, currentCoords=[], currentImg=null;
 let currentDigitalData = null;
 let currentSearchQuery = '';
