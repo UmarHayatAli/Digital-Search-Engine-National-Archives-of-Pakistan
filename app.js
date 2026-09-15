@@ -141,6 +141,7 @@ document.addEventListener('DOMContentLoaded', () => {
     emptyState.style.display='none';
     highlightOverlay.textContent=''; 
     const targetUrl = `${API_BASE_URL}${encodeURI(pd[0].image_url)}`;
+    currentOriginalImageUrl = targetUrl;
     leftImageContainer.style.display='block'; plIdle.style.display='none';
     plStatus.textContent=pd[0].page_number.replace('_',' ').toUpperCase(); plStatus.classList.add('on');
     
@@ -221,10 +222,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const rmEditContainer       = document.getElementById('rmEditContainer');
   
   let currentReaderUrl='';
+  let currentOriginalImageUrl='';
   
   leftImageContainer.addEventListener('click',()=>{
     if(!leftImage.src||leftImageContainer.style.display==='none') return;
-    currentReaderUrl=leftImage.src;
+    currentReaderUrl = currentOriginalImageUrl || leftImage.src;
     openModal(currentReaderUrl);
   });
   closeModalBtn.addEventListener('click',()=> {
@@ -407,7 +409,7 @@ document.addEventListener('DOMContentLoaded', () => {
     rmError.style.display = 'block';
   }
   
-  function renderFormattedDocument(container, paragraphs, medH) {
+  function renderFormattedDocument(container, paragraphs, medH, disableHighlight) {
     container.innerHTML = '';
     const docWrapper = document.createElement('div');
     docWrapper.style.fontFamily = "'Playfair Display', serif";
@@ -428,7 +430,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const highlighted = new Set();
     const query = (currentSearchQuery || '').trim();
     
-    if (query) {
+    if (query && !disableHighlight) {
         const qWords = query.split(/\s+/).map(cleanToken).filter(Boolean);
         if (qWords.length === 1) {
             const q = qWords[0];
@@ -576,10 +578,12 @@ document.addEventListener('DOMContentLoaded', () => {
   btnSubmitEdit.addEventListener('click', async () => {
     btnSubmitEdit.disabled = true;
     btnSubmitEdit.textContent = "Submitting...";
-    const activeImageUrl = document.getElementById('modalImage').src;
-    const pageMatch = activeImageUrl.match(/page_(\d+)/);
-    const pageNumStr = pageMatch ? pageMatch[1] : plStatus.textContent.toLowerCase().replace('page ', '').replace('.jpg', '');
-    const bookId = metaBookTitle.textContent;
+    // Use the real API URL (currentReaderUrl), not the blob URL in modalImage.src
+    const pageMatch = currentReaderUrl.match(/page_(\d+)/);
+    const pageNumStr = pageMatch ? pageMatch[1] : '';
+    const urlParts = currentReaderUrl.split('/');
+    // book_id is the second-to-last part of the path in the real URL
+    const bookId = decodeURIComponent(urlParts[urlParts.length - 2]) || metaBookTitle.textContent;
     const richHTML = rmEditContainer.innerHTML;
     
     const payload = { book_id: bookId, page_number: pageNumStr, suggested_text: richHTML };
@@ -670,6 +674,11 @@ document.addEventListener('DOMContentLoaded', () => {
       adminPanel.classList.remove('open');
   });
   tempSignOutBtn.addEventListener('click', () => {
+    // Stop any active upload polling before signing out
+    if (pdfStatusInterval) {
+        clearInterval(pdfStatusInterval);
+        pdfStatusInterval = null;
+    }
     sessionStorage.removeItem('adminToken');
     sessionStorage.setItem('adminOpen', 'false');
     adminPanel.classList.remove('open');
@@ -818,6 +827,9 @@ document.addEventListener('DOMContentLoaded', () => {
                   
                   // Restart the polling loop
                   startPdfStatusPolling();
+              } else {
+                  // Upload is NOT running — reset any stale/frozen UI from a previous session
+                  resetUploadUI();
               }
           }
       } catch (e) {}
@@ -880,6 +892,8 @@ document.addEventListener('DOMContentLoaded', () => {
             'ngrok-skip-browser-warning': 'true'
         }
       });
+      // Ensure polling is running to pick up the cancelled status and reset UI
+      startPdfStatusPolling();
     } catch (err) {
       btnCancelPdf.textContent = 'Cancel';
       btnCancelPdf.disabled = false;
@@ -943,6 +957,7 @@ document.addEventListener('DOMContentLoaded', () => {
       adminPanel.classList.add('open');
       loadPendingEdits();
       loadAdminBooks();
+      checkActiveUpload();
     } catch (err) {
       adminLoginError.textContent = err.message;
       adminLoginError.style.display = 'block';
