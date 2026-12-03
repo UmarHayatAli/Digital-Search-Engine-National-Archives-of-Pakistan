@@ -559,6 +559,9 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: st
         elif proc.returncode == 0:
             with pdf_lock:
                 pdf_status["message"] = "Publishing the processed book..."
+            # Keep the uploaded PDF with the book (the page images are only 115 DPI copies).
+            # The /images route serves image files only, so it is not public.
+            _retry_os(os.replace, pdf_path, os.path.join(staging_dir_for(job_id), "original.pdf"))
             publish_staged_book(book_id, job_id)
             published = True
             msg = f"Book '{book_id}' successfully uploaded and indexed!"
