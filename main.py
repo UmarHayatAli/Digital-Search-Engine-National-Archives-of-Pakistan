@@ -530,10 +530,17 @@ def discard_leftover_staging():
             elif name.startswith("old_"):
                 print(f"[Startup] Found {os.path.join(STAGING_ROOT, name)} from an interrupted publish; check it before deleting.")
 
+class _UploadCancelled(Exception):
+    pass
+
 def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: str):
     was_cancelled = False
     published = False
+    msg = "Upload stopped unexpectedly. The published library was not changed."
     try:
+        with pdf_lock:
+            if pdf_status.get("cancelled"):  # cancelled before the processor even started
+                raise _UploadCancelled()
         proc = subprocess.Popen(
             # "--book-id=<title>" keeps a title that starts with "-" from being read as an option.
             # The processor writes only to the staging folder and staging_rows, never to the published book.
@@ -548,7 +555,15 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: st
         )
         with subprocess_registry_lock:
             active_subprocesses["pdf_upload"] = proc
-        
+        # A cancel that arrived while the process was starting found nothing to stop; stop it now
+        with pdf_lock:
+            cancelled_while_starting = pdf_status.get("cancelled", False)
+        if cancelled_while_starting:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
         stdout_data, stderr_data = proc.communicate()
         
         with pdf_lock:
@@ -568,6 +583,8 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: st
         else:
             msg = f"PDF Processing failed: {stderr_data[-300:]} The published library was not changed."
 
+    except _UploadCancelled:
+        msg = "Processing cancelled by admin. The published library was not changed."
     except Exception as e:
         msg = f"Upload could not be completed: {str(e)} The published library was not changed."
     finally:
@@ -619,20 +636,31 @@ async def upload_pdf_book(
         pdf_status["cancelled"] = False 
         pdf_status["message"] = f"Starting processing for '{book_id}'..."
         
-    os.makedirs("tmp_payloads", exist_ok=True)
     job_id = uuid.uuid4().hex
     temp_pdf_path = f"tmp_payloads/upload_{job_id}.pdf"
     status_file = f"tmp_payloads/pdf_status_{job_id}.json"
-    pdf_status["current_status_file"] = status_file
-    
-    with open(status_file, 'w', encoding='utf-8') as f:
-        json.dump({"step": "Uploading file...", "progress": 0}, f)
-        
-    with open(temp_pdf_path, "wb") as buffer:
-        content = await file.read()
-        buffer.write(content)
-        
-    threading.Thread(target=_run_pdf_processor, args=(temp_pdf_path, book_id, status_file, job_id), daemon=True).start()
+    try:
+        os.makedirs("tmp_payloads", exist_ok=True)
+        with pdf_lock:
+            pdf_status["current_status_file"] = status_file
+        with open(status_file, 'w', encoding='utf-8') as f:
+            json.dump({"step": "Uploading file...", "progress": 0}, f)
+
+        # Written in 1 MB pieces so a large PDF is never held in memory all at once
+        with open(temp_pdf_path, "wb") as buffer:
+            while chunk := await file.read(1024 * 1024):
+                buffer.write(chunk)
+
+        threading.Thread(target=_run_pdf_processor, args=(temp_pdf_path, book_id, status_file, job_id), daemon=True).start()
+    except Exception as e:
+        # Without this, any error here (disk full, folder locked) left "running" set until a restart
+        for tmp_file in (temp_pdf_path, status_file):
+            try: os.remove(tmp_file)
+            except OSError: pass
+        with pdf_lock:
+            pdf_status["running"] = False
+            pdf_status["message"] = f"Upload failed before processing: {e}"
+        raise HTTPException(status_code=500, detail=f"Could not save the uploaded file: {e}")
     return JSONResponse(status_code=202, content={"status": "accepted", "message": f"PDF upload started."})
 
 @app.post("/admin/upload-pdf/cancel")
