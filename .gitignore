@@ -14,6 +14,10 @@ PDF BOOKS/
 tmp_payloads/
 logs/
 
+# Secrets (JWT_SECRET_KEY, ADMIN_INITIAL_PASSWORD and similar settings)
+.env
+*.env
+
 # Executables and Downloaded Installers
 cloudflared.exe
 *.deb

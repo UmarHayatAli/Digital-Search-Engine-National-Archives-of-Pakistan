@@ -385,17 +385,50 @@ async def lifespan(app: FastAPI):
     yield 
     print("Shutting down cleanly.")
 
-app = FastAPI(lifespan=lifespan)
+# The interactive API docs (/docs, /redoc, /openapi.json) list every endpoint to anyone;
+# they are off unless ENABLE_API_DOCS=1 is set while developing.
+_docs_on = os.environ.get("ENABLE_API_DOCS") == "1"
+app = FastAPI(lifespan=lifespan,
+              docs_url="/docs" if _docs_on else None,
+              redoc_url="/redoc" if _docs_on else None,
+              openapi_url="/openapi.json" if _docs_on else None)
+
+# Security headers on every response
+class SecurityHeaders:
+    """Plain ASGI middleware: adds protective headers without touching the response body."""
+    HEADERS = [
+        (b"x-content-type-options", b"nosniff"),          # never treat a file as a different type
+        (b"referrer-policy", b"no-referrer"),               # do not leak page addresses to other sites
+        (b"x-frame-options", b"DENY"),                      # the site cannot be framed by another page
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+    ]
+    def __init__(self, app):
+        self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                names = {k.lower() for k, _ in message.get("headers", [])}
+                message["headers"] = list(message.get("headers", [])) + [h for h in self.HEADERS if h[0] not in names]
+            await send(message)
+        await self.app(scope, receive, send_with_headers)
 
 # --- Middleware & Static Files ---
+# Only these sites may call the API from a browser (it used to be every website).
+# Add more with ALLOWED_ORIGINS="https://a.example,https://b.example".
+ALLOWED_ORIGINS = ["https://umarhayatali.github.io",
+                   "http://localhost:8000", "http://127.0.0.1:8000"] + \
+                  [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allows your Vercel/Cloud frontend to enter
-    allow_credentials=False, # Must be False when origins is "*"
+    allow_origins=ALLOWED_ORIGINS,  # the GitHub Pages frontend; the ngrok address serves its own copy (same site)
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     max_age=86400,  # browsers remember the cross-site permission check for a day (each check costs ~0.6 s via ngrok)
 )
+app.add_middleware(SecurityHeaders)
 
 os.makedirs('Archive_Images', exist_ok=True)
 os.makedirs('logs', exist_ok=True)
@@ -1565,11 +1598,21 @@ async def refuse_oversized_uploads(request: Request, call_next):
 # --- PRODUCTION CACHE CONTROL ROUTE ---
 # --- SECURE FRONTEND ROUTES ---
 @app.get("/")
-async def serve_index():
+async def serve_index(request: Request):
     response = FileResponse("index.html")
     response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
+    # Content-Security-Policy: even if text slipped past the HTML cleaner, the browser would refuse to run
+    # any script except app.js from this server. Inline styles stay allowed (the page uses many).
+    host = request.headers.get("host", "")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "img-src 'self' blob: data:; "
+        f"connect-src 'self' https://dispense-footman-imprudent.ngrok-free.dev wss://dispense-footman-imprudent.ngrok-free.dev wss://{host} ws://{host}; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
     return response
 
 @app.get("/styles.css")
@@ -1581,7 +1624,11 @@ async def serve_js():
     return FileResponse("app.js")
 if __name__ == "__main__":
     import uvicorn
-    # 1. host="0.0.0.0" allows the secure Cloudflare tunnel to enter
-    # 2. workers=4 "clones the chef" so your CPU can handle 1000 users at once
-    # 3. reload=True is removed because it slows down production
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, workers=1)
+    # 1. Listens on this PC only (127.0.0.1): ngrok runs on the same PC, so the site is still public
+    #    through the tunnel, but other machines on the network cannot reach the server directly.
+    #    Set BIND_HOST=0.0.0.0 to listen on every network interface again.
+    # 2. workers=1: upload status and login limits are kept in memory, so there must be one process.
+    # 3. Visitor addresses come from the ngrok agent's X-Forwarded-For (trusted from 127.0.0.1 only).
+    # 4. Live-update messages from browsers are tiny; anything over 64 KB is refused.
+    uvicorn.run("main:app", host=os.environ.get("BIND_HOST", "127.0.0.1"), port=8000, workers=1,
+                forwarded_allow_ips="127.0.0.1", ws_max_size=64 * 1024)
