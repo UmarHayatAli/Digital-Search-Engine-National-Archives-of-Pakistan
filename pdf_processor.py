@@ -81,27 +81,31 @@ def get_robust_connection(db_path, retries=5):
                 time.sleep(2)  # Wait 2 seconds and try again
             else:
                 raise e
-def process_pdf(pdf_path, book_id, status_file, db_path="archives.db"):
-    """Full Pipeline: Rip PDF -> Run OCR -> Bulk Insert into SQLite archives table."""
+def process_pdf(pdf_path, book_id, status_file, job_id, output_dir, db_path="archives.db"):
+    """Full Pipeline: Rip PDF -> Run OCR -> Insert into the staging_rows holding table.
+
+    Nothing here touches the published book. main.py swaps the staged copy in only after
+    this script exits successfully, and discards it if the upload is cancelled or fails."""
     safe_book_id = book_id.strip()
-    # The title is also the folder name: refuse anything that is not a direct child of Archive_Images
-    archive_root = os.path.realpath("Archive_Images")
-    image_dir = os.path.realpath(os.path.join(archive_root, safe_book_id))
-    if not safe_book_id or os.path.normcase(os.path.dirname(image_dir)) != os.path.normcase(archive_root):
-        raise SystemExit("[PDF Processor] Refusing a book title that is not a safe folder name.")
+    # Page images go only into this upload's own staging folder inside tmp_payloads
+    staging_root = os.path.realpath("tmp_payloads")
+    image_dir = os.path.realpath(output_dir)
+    if not safe_book_id or not job_id or os.path.normcase(os.path.dirname(image_dir)) != os.path.normcase(staging_root):
+        raise SystemExit("[PDF Processor] Refusing an output folder outside tmp_payloads.")
 
     # Step A: Rip PDF
     update_progress(status_file, "Initializing PDF engine...", 2)
     print(f"\n[PDF Processor] Starting rasterization for book: '{safe_book_id}'")
     page_files = rip_pdf_to_images(pdf_path, image_dir, status_file)
-    
+
     # Step B: Connect to Database
     update_progress(status_file, "Connecting to database...", 16)
     conn = get_robust_connection(db_path)
     cursor = conn.cursor()
-
-    # Clear old entries for this book if re-uploading
-    cursor.execute("DELETE FROM archives WHERE book_id = ?", (safe_book_id,))
+    cursor.execute("""CREATE TABLE IF NOT EXISTS staging_rows (
+        job_id TEXT, book_id TEXT, page_number TEXT, word TEXT,
+        left INTEGER, top INTEGER, width INTEGER, height INTEGER)""")
+    cursor.execute("DELETE FROM staging_rows WHERE job_id = ?", (job_id,))
     conn.commit()
 
     total_inserted = 0
@@ -148,12 +152,12 @@ def process_pdf(pdf_path, book_id, status_file, db_path="archives.db"):
                 width = int(max(x_coords) - left)
                 height = int(max(y_coords) - top)
 
-                # Append matching the 7-column schema
-                page_batch.append((safe_book_id, str(page_num), text_cleaned, left, top, width, height))
+                # Same 7 columns as the archives table, plus the job id
+                page_batch.append((job_id, safe_book_id, str(page_num), text_cleaned, left, top, width, height))
 
         if page_batch:
             cursor.executemany(
-                "INSERT INTO archives VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO staging_rows (job_id, book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 page_batch
             )
             conn.commit()
@@ -186,6 +190,8 @@ if __name__ == "__main__":
     parser.add_argument("--pdf-path", required=True, help="Path to raw uploaded PDF file")
     parser.add_argument("--book-id", required=True, help="Unique identifier/title for the book")
     parser.add_argument("--status-file", required=False, default="", help="Path to JSON file for progress tracking")
+    parser.add_argument("--job-id", required=True, help="Upload job id; rows are staged under it")
+    parser.add_argument("--output-dir", required=True, help="Staging folder for page images (inside tmp_payloads)")
     args = parser.parse_args()
 
-    process_pdf(args.pdf_path, args.book_id, args.status_file)
+    process_pdf(args.pdf_path, args.book_id, args.status_file, args.job_id, args.output_dir)

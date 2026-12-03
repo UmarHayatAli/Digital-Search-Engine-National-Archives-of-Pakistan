@@ -10,6 +10,7 @@ import time
 import collections
 import threading
 import subprocess
+import shutil
 import uuid
 import csv
 from datetime import datetime, timedelta
@@ -197,6 +198,16 @@ def init_admin_db():
             )
         ''')
         
+        # New uploads are processed into this holding table first, so searches never see a half-done
+        # book and the published copy is replaced only when processing succeeds (see publish_staged_book).
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS staging_rows (
+                job_id TEXT, book_id TEXT, page_number TEXT, word TEXT,
+                left INTEGER, top INTEGER, width INTEGER, height INTEGER
+            )
+        ''')
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_staging_rows_job ON staging_rows(job_id)")
+
         # Existing databases get the new column; current admins are not forced to change anything
         columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
         if "must_change_password" not in columns:
@@ -252,6 +263,7 @@ manager = ConnectionManager()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_admin_db()
+    discard_leftover_staging()
     print("Database connected. FTS5 Search Engine Active.")
     yield 
     print("Shutting down cleanly.")
@@ -433,13 +445,100 @@ def update_admin_credentials(payload: UpdateCredentialsPayload, current_admin: s
         conn.close()
 
 # --- PDF Ingestion Routes ---
-def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str):
-    import shutil
+STAGING_ROOT = "tmp_payloads"
+
+def staging_dir_for(job_id: str) -> str:
+    return os.path.join(STAGING_ROOT, f"staging_{job_id}")
+
+def _retry_os(action, *args, attempts=10, wait=0.3):
+    """Windows can briefly lock a folder (an image being served, antivirus); retry before giving up."""
+    for i in range(attempts):
+        try:
+            return action(*args)
+        except OSError:
+            if i == attempts - 1:
+                raise
+            time.sleep(wait)
+
+def discard_staged_book(job_id: str):
+    """Throw away a cancelled or failed upload. The published book is never touched."""
+    try:
+        conn = get_db_connection()
+        try:
+            conn.execute("DELETE FROM staging_rows WHERE job_id = ?", (job_id,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[Upload] Could not clear staged rows for job {job_id}: {e}")
+    folder = staging_dir_for(job_id)
+    if os.path.isdir(folder):
+        try:
+            _retry_os(shutil.rmtree, folder)
+        except OSError as e:
+            print(f"[Upload] Could not remove staging folder {folder}: {e}")
+
+def publish_staged_book(book_id: str, job_id: str):
+    """Swap a fully processed upload in place of the published book (or add it if new).
+    Folders are swapped first and put back if the database step fails, so a failure leaves the old book."""
+    staged = staging_dir_for(job_id)
+    final = book_image_dir(book_id)
+    old = os.path.join(STAGING_ROOT, f"old_{job_id}")
+    had_old = os.path.isdir(final)
+    if had_old:
+        _retry_os(os.rename, final, old)
+    try:
+        _retry_os(os.rename, staged, final)
+    except OSError:
+        if had_old:
+            _retry_os(os.rename, old, final)
+        raise
+    try:
+        conn = get_db_connection()
+        try:
+            with conn:  # one transaction: readers see the old book or the new one, never a mix
+                conn.execute("DELETE FROM archives WHERE book_id = ?", (book_id,))
+                conn.execute("INSERT INTO archives (book_id, page_number, word, left, top, width, height) "
+                             "SELECT ?, page_number, word, left, top, width, height FROM staging_rows WHERE job_id = ?",
+                             (book_id, job_id))
+                conn.execute("DELETE FROM staging_rows WHERE job_id = ?", (job_id,))
+        finally:
+            conn.close()
+    except Exception:
+        _retry_os(os.rename, final, staged)
+        if had_old:
+            _retry_os(os.rename, old, final)
+        raise
+    if had_old:
+        shutil.rmtree(old, ignore_errors=True)
+
+def discard_leftover_staging():
+    """At startup no upload is running, so anything still staged is from a crash or restart."""
+    try:
+        conn = get_db_connection()
+        try:
+            conn.execute("DELETE FROM staging_rows")
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"[Startup] Could not clear staged rows: {e}")
+    if os.path.isdir(STAGING_ROOT):
+        for name in os.listdir(STAGING_ROOT):
+            if name.startswith("staging_"):
+                shutil.rmtree(os.path.join(STAGING_ROOT, name), ignore_errors=True)
+            elif name.startswith("old_"):
+                print(f"[Startup] Found {os.path.join(STAGING_ROOT, name)} from an interrupted publish; check it before deleting.")
+
+def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: str):
     was_cancelled = False
+    published = False
     try:
         proc = subprocess.Popen(
-            # "--book-id=<title>" keeps a title that starts with "-" from being read as an option
-            [sys.executable, "pdf_processor.py", "--pdf-path", pdf_path, f"--book-id={book_id}", "--status-file", status_file],
+            # "--book-id=<title>" keeps a title that starts with "-" from being read as an option.
+            # The processor writes only to the staging folder and staging_rows, never to the published book.
+            [sys.executable, "pdf_processor.py", "--pdf-path", pdf_path, f"--book-id={book_id}", "--status-file", status_file,
+             "--job-id", job_id, "--output-dir", staging_dir_for(job_id)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -456,48 +555,30 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str):
             was_cancelled = pdf_status.get("cancelled", False)
             
         if was_cancelled:
-            msg = "Upload cancelled. Cleaning up files..."
+            msg = "Processing cancelled by admin. The published library was not changed."
         elif proc.returncode == 0:
+            with pdf_lock:
+                pdf_status["message"] = "Publishing the processed book..."
+            publish_staged_book(book_id, job_id)
+            published = True
             msg = f"Book '{book_id}' successfully uploaded and indexed!"
         else:
-            msg = f"PDF Processing failed: {stderr_data[:200]}"
-            
+            msg = f"PDF Processing failed: {stderr_data[-300:]} The published library was not changed."
+
     except Exception as e:
-        msg = f"Failed to launch PDF processor: {str(e)}"
+        msg = f"Upload could not be completed: {str(e)} The published library was not changed."
     finally:
         with subprocess_registry_lock:
             active_subprocesses.pop("pdf_upload", None)
-        
+
         for tmp_file in [pdf_path, status_file]:
             if os.path.exists(tmp_file):
                 try: os.remove(tmp_file)
-                except: pass
-        
-        if was_cancelled:
-            # 1. Clear the Database First (Independent Block)
-            try:
-                conn = sqlite3.connect('archives.db', timeout=15)
-                conn.execute("PRAGMA journal_mode=WAL;")
-                cursor = conn.cursor()
-                cursor.execute("DELETE FROM archives WHERE book_id = ?", (book_id.strip(),))
-                conn.commit()
-                conn.close()
-            except Exception:
-                pass # If DB fails, still try to delete the images
-                
-            # 2. Delete the Images Second (Independent Block with OS Delay)
-            try:
-                import time
-                time.sleep(1.5)  # Give Windows time to release the file locks!
-                
-                # Same folder pdf_processor.py writes to; book_image_dir() refuses anything outside Archive_Images
-                image_dir = book_image_dir(book_id)
-                if os.path.isdir(image_dir):
-                    shutil.rmtree(image_dir)
-                msg = "Processing forcefully cancelled by admin. All files rolled back."
-            except Exception as cleanup_err:
-                msg = f"Cancelled, DB cleared, but image cleanup failed: {str(cleanup_err)}"
-                
+                except OSError: pass
+
+        if not published:
+            discard_staged_book(job_id)  # cancel, failure or crash: only the staged copy is removed
+
         with pdf_lock:
             pdf_status["running"] = False
             pdf_status["last_run"] = datetime.utcnow().isoformat()
@@ -548,7 +629,7 @@ async def upload_pdf_book(
         content = await file.read()
         buffer.write(content)
         
-    threading.Thread(target=_run_pdf_processor, args=(temp_pdf_path, book_id, status_file), daemon=True).start()
+    threading.Thread(target=_run_pdf_processor, args=(temp_pdf_path, book_id, status_file, job_id), daemon=True).start()
     return JSONResponse(status_code=202, content={"status": "accepted", "message": f"PDF upload started."})
 
 @app.post("/admin/upload-pdf/cancel")
@@ -557,7 +638,7 @@ def cancel_pdf_upload(admin: str = Depends(get_current_admin)):
         if not pdf_status.get("running"):
             return {"status": "idle", "message": "No process is currently running."}
         pdf_status["cancelled"] = True
-        pdf_status["message"] = "Cancelling and rolling back files..."
+        pdf_status["message"] = "Cancelling. The published library will not be changed..."
         
     with subprocess_registry_lock:
         proc = active_subprocesses.get("pdf_upload")
