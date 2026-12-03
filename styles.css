@@ -801,3 +801,112 @@ kbd{
 #adminLoginModal {
     z-index: 1200;
 }
+
+/* =====================================================================
+   PHONES, LANDSCAPE PHONES AND PORTRAIT TABLETS (900px wide or less)
+   Everything in this block applies only to small screens.
+   The desktop layout above is not changed.
+   ===================================================================== */
+
+/* Touch screens have no hover, so always show the "Open Full Reader" label on the result page */
+@media (hover: none) {
+  .lv-overlay { opacity: 1; align-items: flex-end; padding-bottom: 1rem;
+    background: linear-gradient(0deg, rgba(5,4,10,0.7) 0%, transparent 40%); }
+  .lv-cta { transform: none; }
+}
+
+@media (max-width: 900px) {
+  /* The page scrolls normally instead of two fixed, full-height side-by-side panels */
+  html, body { height: auto; overflow: auto; }
+  body:has(.reader-modal.open), body:has(.about-modal.open) { overflow: hidden; }
+  .app { flex-direction: column; height: auto; min-height: 100vh; padding-top: 52px; }
+
+  /* Top bar: brand and the two useful buttons fit on one line */
+  .topbar { height: 52px; padding: 0 0.6rem; }
+  .tb-vline, .tb-right, .tb-name-sub, .tb-nav .tb-navbtn.active { display: none; }
+  .tb-brand { gap: 0.5rem; min-width: 0; }
+  .tb-crest { width: 28px; height: 28px; }
+  .tb-name-main { font-size: 0.66rem; letter-spacing: 0.08em; white-space: nowrap; }
+  .tb-nav { margin-left: auto; gap: 0.3rem; flex-shrink: 0; }
+  .tb-navbtn { min-height: 40px; display: flex; align-items: center; padding: 0 0.75rem; font-size: 0.6rem; letter-spacing: 0.08em; }
+
+  /* Search panel first, full width; the scanned page follows below it */
+  .panel-left, .panel-right { width: 100%; }
+  .panel-right { order: -1; }
+  .panel-left { overflow: visible; border-right: none; border-top: 1px solid rgba(200,168,75,0.12); }
+  body:not(.has-result) .panel-left { display: none; }   /* nothing to show before a search */
+  body:not(.has-result) .panel-right { flex: 1 0 auto; }  /* parchment fills the screen until then */
+  .pl-header { padding: 0.75rem 1rem; }
+  .pl-viewer { overflow: visible; padding: 1rem; }
+  .pl-footer { padding: 0.75rem 1rem; }
+  .pr-header { padding: 1rem; }
+  .pr-deco { margin-bottom: 0.75rem; }
+  .result-area { overflow: visible; padding: 1rem; }
+  .r-idle { padding: 1.5rem 1rem; }
+
+  /* Filters and search box: never wider than the screen; 16px text stops iPhones zooming in */
+  .search-filters > * { min-width: 0; min-height: 44px; font-size: 16px !important; }
+  #searchInput { font-size: 16px; }
+  #searchBtn { padding: 0 1.1rem; }
+  .status-row { flex-wrap: wrap; row-gap: 0.5rem; }
+  #prevBtn, #nextBtn { min-height: 40px; padding: 0 1rem; }
+
+  /* Every window (about, login, credentials, delete) scrolls if taller than the screen */
+  .about-modal { align-items: flex-start; overflow-y: auto; padding: 1rem 0.75rem; }
+  .about-card { margin: auto; }
+  .about-inner { padding: 1.5rem 1.25rem; }
+  .about-title { font-size: 1.3rem; }
+  .about-close { width: 40px; height: 40px; }
+  .about-credit { grid-template-columns: 1fr; padding: 1.25rem; gap: 1.1rem; }
+  .about-credit-full { grid-column: auto; }
+  .admin-input { font-size: 16px; min-height: 44px; }
+  .admin-btn { min-height: 44px; }
+
+  /* Document reader: full width, page on top, text below, turn buttons along the bottom */
+  .rm-topbar { padding: 0.6rem 0.75rem; }
+  .rm-close { width: 40px; height: 40px; }
+  .rm-body { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr) auto;
+    gap: 0.5rem; padding: 0.5rem; }
+  .rm-split-container { grid-column: 1 / -1; grid-row: 1; flex-direction: column; gap: 0.5rem; }
+  .rm-left-pane { flex: 0 0 38%; min-height: 0; }
+  .rm-right-pane { flex: 1 1 auto; min-height: 0; }
+  #prevBookPage { grid-column: 1; grid-row: 2; justify-self: start; }
+  #nextBookPage { grid-column: 2; grid-row: 2; justify-self: end; }
+  .rm-nav { width: 48px; height: 48px; }
+  .rm-hint { display: none; }
+  .rm-right-toolbar { flex-wrap: wrap; padding: 0.5rem; gap: 0.4rem; }
+  .rm-right-toolbar button { min-height: 40px; padding: 0 0.8rem; }
+  #rmRightContent { padding: 1rem !important; }   /* app.js sets 2rem inline */
+  .rm-edit-container { width: 100% !important; min-width: 0 !important; max-width: 100% !important; min-height: 240px; padding: 1rem; }
+
+  /* Admin portal: full screen, sections stacked, every button reachable */
+  #adminPanel { padding: 0; align-items: stretch; }
+  .admin-card { width: 100% !important; max-width: none !important; height: 100vh !important; height: 100dvh !important;
+    margin: 0 !important; border-radius: 0 !important; border: none !important; }
+  .admin-head { padding: 0.9rem 1rem 0 !important; }
+  .admin-head-row { flex-wrap: wrap; gap: 0.75rem; padding-right: 2.75rem; margin-bottom: 0.9rem !important; }
+  .admin-head-row h2 { font-size: 1.2rem; }
+  .admin-head-actions { display: flex; gap: 0.5rem; }
+  .admin-head-actions button { min-height: 40px; margin-right: 0 !important; }
+  .admin-tabs { gap: 0 !important; }
+  .admin-main-nav { flex: 1; min-height: 44px; padding: 0.6rem 0.4rem; font-size: 0.62rem; }
+  #adminReviewSection { flex-direction: column; padding: 0.75rem !important; gap: 0.75rem; overflow-y: auto !important; }
+  .admin-sidebar { width: 100%; max-height: 30vh; flex-shrink: 0; }
+  .admin-main { flex: 1 0 auto; min-height: 65vh; }
+  .admin-main-toolbar { flex-wrap: wrap; padding: 0.6rem; }
+  .admin-tab, .admin-approve, .admin-reject { min-height: 40px; }
+  .admin-content-area { padding: 0.75rem; }
+  .admin-upload-card { margin: 0.75rem !important; padding: 1rem !important; }
+  .up-controls { gap: 0.8rem; }
+  .up-input-group { flex: 1 1 100% !important; min-width: 0; }
+  .up-actions { flex: 1 1 100% !important; height: auto !important; padding-bottom: 0 !important; flex-direction: row !important; }
+  .up-actions .admin-btn { flex: 1; width: auto !important; }
+  #adminBookList { height: auto !important; min-height: 130px; font-size: 16px !important; }
+  .up-file-wrap input[type=file] { font-size: 16px; }
+}
+
+/* Landscape phones: the reader's page and text sit side by side again */
+@media (max-width: 900px) and (orientation: landscape) {
+  .rm-split-container { flex-direction: row; }
+  .rm-left-pane, .rm-right-pane { flex: 1 1 0; }
+}

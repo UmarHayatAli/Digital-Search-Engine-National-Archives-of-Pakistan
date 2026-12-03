@@ -118,7 +118,8 @@ document.addEventListener('DOMContentLoaded', () => {
     sessionStorage.setItem('searchQuery', query); 
     sessionStorage.setItem('searchBook', bookId);
     sessionStorage.setItem('searchPage', pageNum);
-    
+
+    document.body.classList.remove('has-result'); // phones hide the scan panel until there is a page to show
     searchBtn.disabled = true;
     loadingMsg.style.display = 'flex';
     emptyState.style.display = 'none';
@@ -165,6 +166,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const pd=pageGroups[idx];
     if(!pd||!pd.length) return;
     currentCoords=pd; rIdle.style.display='none';
+    document.body.classList.add('has-result');
     metaBookTitle.textContent=pd[0].book_id;
     metaPageNum.textContent=pd[0].page_number.replace('_',' ').toUpperCase();
     documentMetadata.style.display='flex';
@@ -319,6 +321,21 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   prevBookPage.addEventListener('click',()=>turnBookPage(-1));
   nextBookPage.addEventListener('click',()=>turnBookPage(1));
+
+  // Touch screens: swipe the scanned page left or right to turn pages.
+  // Only a clearly sideways swipe counts, so scrolling and pinch-zoom still work.
+  const rmLeftPane = document.querySelector('.rm-left-pane');
+  let swipeStart = null;
+  rmLeftPane.addEventListener('touchstart', e => {
+      swipeStart = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  rmLeftPane.addEventListener('touchend', e => {
+      if (!swipeStart || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - swipeStart.x;
+      const dy = e.changedTouches[0].clientY - swipeStart.y;
+      swipeStart = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turnBookPage(dx < 0 ? 1 : -1);
+  }, { passive: true });
   
   function parseOCRData(data) {
     let words = data.filter(w => w.word.trim() !== '');
