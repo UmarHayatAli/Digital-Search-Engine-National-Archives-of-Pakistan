@@ -1,5 +1,14 @@
 import os
 import sys
+
+# Windows pipes use the ANSI code page by default, so printing an Urdu title crashed the
+# processor. Always write UTF-8 (and never crash on a character that cannot be shown).
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 import time
 import re
 import argparse

@@ -443,7 +443,9 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            encoding="utf-8"
+            encoding="utf-8",
+            errors="replace",  # never fail on a byte that is not valid UTF-8
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}
         )
         with subprocess_registry_lock:
             active_subprocesses["pdf_upload"] = proc
