@@ -5,6 +5,40 @@ let currentDigitalData = null;
 let currentSearchQuery = '';
 let currentMode = 'exact';
 
+// --- SAFE HTML: page text and corrections come from the public, so they are never inserted raw ---
+// DOMParser builds an inert document (no scripts run, no images load). Only plain formatting tags
+// are copied across, with no attributes, so event handlers, iframes, links and styles are dropped.
+const SAFE_TAGS = new Set(['P','BR','B','STRONG','I','EM','U','S','SUB','SUP','UL','OL','LI','BLOCKQUOTE','H1','H2','H3','H4','SPAN','DIV']);
+const DROP_WITH_CONTENT = new Set(['SCRIPT','STYLE','IFRAME','FRAME','FRAMESET','OBJECT','EMBED','TEMPLATE','SVG','MATH','NOSCRIPT','TEXTAREA','SELECT','OPTION','BUTTON','INPUT','FORM','HEAD','TITLE','LINK','META','BASE','AUDIO','VIDEO','CANVAS']);
+function copySafeNodes(source, target) {
+    source.childNodes.forEach(node => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            target.appendChild(document.createTextNode(node.nodeValue));
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+            const tag = node.tagName.toUpperCase();
+            if (DROP_WITH_CONTENT.has(tag)) return;
+            if (SAFE_TAGS.has(tag)) {
+                const clean = document.createElement(tag.toLowerCase());
+                copySafeNodes(node, clean);
+                target.appendChild(clean);
+            } else {
+                copySafeNodes(node, target); // unknown tag: keep its text, drop the tag
+            }
+        }
+    });
+}
+function setSafeHTML(element, html) {
+    const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    element.replaceChildren();
+    copySafeNodes(doc.body, element);
+}
+function htmlToText(html) {
+    return new DOMParser().parseFromString(String(html || ''), 'text/html').body.textContent || '';
+}
+function escapeHTML(text) {
+    return String(text).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     // --- CUSTOM ALERT FUNCTION ---
     const customAlertModal = document.getElementById('customAlertModal');
@@ -492,8 +526,8 @@ document.addEventListener('DOMContentLoaded', () => {
     rmRightContent.style.cssText = 'flex: 1; padding: 2rem; overflow-y: auto; overflow-x: auto; height: 100%; display: block;';    rmReadContainer.style.cssText = 'display: block; width: 100%; max-width: 680px; margin: 0 auto; padding-bottom: 4rem;';
     if (!currentDigitalData) return;
     if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
-        rmReadContainer.innerHTML = currentDigitalData[0].word;
-        
+        setSafeHTML(rmReadContainer, currentDigitalData[0].word);
+
         // FIX: Force the Digital Reader to become an identical padded clone of the Edit Box!
         rmReadContainer.className = "rm-edit-container";
         
@@ -512,9 +546,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     let fullText = "";
     if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
-        const tempDiv = document.createElement("div");
-        tempDiv.innerHTML = currentDigitalData[0].word;
-        fullText = tempDiv.textContent || tempDiv.innerText || "";
+        fullText = htmlToText(currentDigitalData[0].word);
     } else {
         const { paragraphs } = parseOCRData(currentDigitalData);
         fullText = paragraphs.map(para => para.map(line => line.word).join(' ')).join('\n\n');
@@ -551,11 +583,11 @@ document.addEventListener('DOMContentLoaded', () => {
     rmEditContainer.style.display = 'block';
     rmEditContainer.setAttribute('contenteditable', 'true');
     if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
-        rmEditContainer.innerHTML = currentDigitalData[0].word;
+        setSafeHTML(rmEditContainer, currentDigitalData[0].word);
     } else {
         const { paragraphs } = parseOCRData(currentDigitalData);
         const fullText = paragraphs.map(para => para.map(line => line.word).join(' ')).join('\n\n');
-        rmEditContainer.innerHTML = fullText.split('\n\n').map(p => `<p style="margin-bottom: 1.2rem;">${p}</p>`).join('');
+        rmEditContainer.innerHTML = fullText.split('\n\n').map(p => `<p>${escapeHTML(p)}</p>`).join('');
     }
     rmEditContainer.focus();
   }
@@ -995,11 +1027,19 @@ document.addEventListener('DOMContentLoaded', () => {
               const div = document.createElement('div');
               div.className = 'admin-queue-item';
               const formattedDate = new Date(edit.timestamp).toLocaleString();
-              div.innerHTML = `
-                  <div class="aq-title">Page ${edit.page_number}</div>
-                  <div class="aq-sub">${edit.book_id.replace(/_/g, ' ')}</div>
-                  <div class="aq-sub" style="margin-top: 4px; color:var(--gold)">${formattedDate}</div>
-              `;
+              // Built with textContent: book_id and page_number come from anonymous visitors
+              const title = document.createElement('div');
+              title.className = 'aq-title';
+              title.textContent = `Page ${edit.page_number}`;
+              const book = document.createElement('div');
+              book.className = 'aq-sub';
+              book.textContent = String(edit.book_id).replace(/_/g, ' ');
+              const when = document.createElement('div');
+              when.className = 'aq-sub';
+              when.style.marginTop = '4px';
+              when.style.color = 'var(--gold)';
+              when.textContent = formattedDate;
+              div.append(title, book, when);
               div.onclick = () => selectEdit(edit, div);
               adminQueueList.appendChild(div);
           });
@@ -1024,7 +1064,7 @@ document.addEventListener('DOMContentLoaded', () => {
       adminViewOld.innerHTML = '<div style="font-style:italic;">Loading current text...</div>';
       
       try {
-          const res = await fetch(`${API_BASE_URL}/api/page/${edit.book_id}/${edit.page_number}`, {
+          const res = await fetch(`${API_BASE_URL}/api/page/${encodeURIComponent(edit.book_id)}/${encodeURIComponent(edit.page_number)}`, {
               headers: { 'ngrok-skip-browser-warning': 'true' }
           });
           if(res.ok) {
@@ -1032,7 +1072,7 @@ document.addEventListener('DOMContentLoaded', () => {
               
               // NEW FIX: Check if it is pre-formatted HTML (left === 0)
               if (oldData && oldData.length === 1 && oldData[0].left === 0) {
-                  adminViewOld.innerHTML = oldData[0].word;
+                  setSafeHTML(adminViewOld, oldData[0].word);
                   
                   // Make it look perfectly identical to the Edit box
                   adminViewOld.className = "rm-edit-container";
@@ -1056,25 +1096,8 @@ document.addEventListener('DOMContentLoaded', () => {
           adminViewOld.innerHTML = '<div style="color:var(--crimson);">Network error fetching OCR.</div>';
       }
       
-      // --- XSS SANITIZER: Clean malicious code before rendering ---
-      // --- LIGHTWEIGHT XSS SANITIZER (Non-Destructive) ---
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = edit.suggested_text;
-      
-      const scripts = tempDiv.querySelectorAll('script');
-      scripts.forEach(s => s.remove());
-      
-      const allNodes = tempDiv.querySelectorAll('*');
-      allNodes.forEach(node => {
-          for (let attr of [...node.attributes]) {
-              if (attr.name.startsWith('on')) {
-                  node.removeAttribute(attr.name);
-              }
-          }
-      });
-      
-      // Render exactly as the original code did
-      adminViewNew.innerHTML = tempDiv.innerHTML; 
+      // Suggested text is untrusted: render it through the allowlist (the old filter missed iframes and links)
+      setSafeHTML(adminViewNew, edit.suggested_text);
       
       // FIX 1: Force Admin Box to become an identical white padded clone of the Edit Box
       adminViewNew.className = "rm-edit-container";

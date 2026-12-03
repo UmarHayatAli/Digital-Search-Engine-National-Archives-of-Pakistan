@@ -23,6 +23,59 @@ from pydantic import BaseModel
 from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
 from fastapi.responses import JSONResponse, FileResponse
+from html import escape as html_escape
+from html.parser import HTMLParser
+
+# --- Safe HTML for page text and corrections (they come from anonymous visitors) ---
+# Only plain formatting tags survive, with no attributes. Everything else is dropped,
+# and the contents of scripts, styles, frames, forms and media are dropped with them.
+SAFE_HTML_TAGS = {'p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'sub', 'sup', 'ul', 'ol', 'li',
+                  'blockquote', 'h1', 'h2', 'h3', 'h4', 'span', 'div'}
+DROP_CONTENT_TAGS = {'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'template', 'svg',
+                     'math', 'noscript', 'textarea', 'select', 'option', 'button', 'form', 'head', 'title',
+                     'audio', 'video', 'canvas'}
+
+class _SafeHTMLParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open_tags, self.skip_depth = [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in DROP_CONTENT_TAGS:
+            self.skip_depth += 1
+        elif self.skip_depth or tag not in SAFE_HTML_TAGS:
+            return
+        elif tag == 'br':
+            self.out.append('<br>')
+        else:
+            self.out.append(f'<{tag}>')
+            self.open_tags.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == 'br' and not self.skip_depth:
+            self.out.append('<br>')
+
+    def handle_endtag(self, tag):
+        if tag in DROP_CONTENT_TAGS:
+            self.skip_depth = max(0, self.skip_depth - 1)
+        elif not self.skip_depth and tag in self.open_tags:
+            while self.open_tags:
+                closing = self.open_tags.pop()
+                self.out.append(f'</{closing}>')
+                if closing == tag:
+                    break
+
+    def handle_data(self, data):
+        if not self.skip_depth:
+            self.out.append(html_escape(data, quote=False))
+
+def sanitize_page_html(html_text) -> str:
+    parser = _SafeHTMLParser()
+    parser.feed(str(html_text or ''))
+    parser.close()
+    while parser.open_tags:
+        parser.out.append(f'</{parser.open_tags.pop()}>')
+    return ''.join(parser.out)
 
 # --- Pydantic Models for Downloader ---
 class DownloadBookItem(BaseModel):
@@ -482,7 +535,7 @@ def parse_ocr_to_html(page_data):
 
     html_out = ""
     for para in paragraphs:
-        html_out += '<p>' + " ".join([w['word'] for w in para]) + '</p>'
+        html_out += '<p>' + html_escape(" ".join([w['word'] for w in para])) + '</p>'
     return html_out
 
 @app.get("/admin/books/download/{book_id}")
@@ -522,7 +575,7 @@ def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
         <body>
         """
         
-        html_content += f"<h1 style='text-align:center; margin-bottom: 80px; font-size: 24pt;'>{book_id.replace('_', ' ')}</h1>"
+        html_content += f"<h1 style='text-align:center; margin-bottom: 80px; font-size: 24pt;'>{html_escape(book_id.replace('_', ' '))}</h1>"
         html_content += "<div class='page-break'></div>"
         
         for p_key in sorted_page_keys:
@@ -530,7 +583,9 @@ def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
             
             # Identify if it is an Admin-Approved Edit or Raw OCR
             if len(page_data) == 1 and page_data[0]["left"] == 0 and page_data[0]["top"] == 0:
-                html_content += page_data[0]["word"]
+                # Cleaned again here: rows approved before this fix may hold unsafe HTML,
+                # and the PDF builder would otherwise load files named in <img> tags.
+                html_content += sanitize_page_html(page_data[0]["word"])
             else:
                 html_content += parse_ocr_to_html(page_data)
             
@@ -769,6 +824,10 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
                     "word": word, "left": int(left), "top": int(top),
                     "width": int(width), "height": int(height)
                 })
+            # An approved correction is stored as one HTML row at (0, 0). Clean it on the way out
+            # as well, so corrections approved before this fix cannot run scripts in readers.
+            if len(page_data) == 1 and page_data[0]["left"] == 0 and page_data[0]["top"] == 0:
+                page_data[0]["word"] = sanitize_page_html(page_data[0]["word"])
             return page_data
         except Exception:
             return None
@@ -794,7 +853,7 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload):
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
-            (payload.book_id, payload.page_number, payload.suggested_text)
+            (payload.book_id, payload.page_number, sanitize_page_html(payload.suggested_text))
         )
         conn.commit()
         
@@ -821,7 +880,7 @@ def get_pending_edits(admin: str = Depends(get_current_admin)):
         for row in rows:
             edits.append({
                 "id": row[0], "book_id": row[1], "page_number": row[2],
-                "timestamp": row[3], "suggested_text": row[4] 
+                "timestamp": row[3], "suggested_text": sanitize_page_html(row[4])
             })
         return edits
     finally:
@@ -843,7 +902,7 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
             if not row:
                 raise HTTPException(status_code=404, detail="Edit not found")
                 
-            book_id, page_number, html_text = row[0], row[1], row[2]
+            book_id, page_number, html_text = row[0], row[1], sanitize_page_html(row[2])
             
             cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
             cursor.execute(
