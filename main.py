@@ -167,9 +167,6 @@ def _clear_login_failures(keys):
         for key, _ in keys:
             login_failures.pop(key, None)
 
-def sanitize_book_id(filename: str) -> str:
-    # Allow letters, numbers, dashes, underscores, AND spaces.
-    return re.sub(r'[^a-zA-Z0-9_ -]', '', filename)
 # --- Database Helper ---
 def get_db_connection(db_path='archives.db'):
     conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
@@ -295,6 +292,37 @@ def resolve_archive_file(file_path: str):
         return None
     return target
 
+# --- Book titles double as folder names under Archive_Images, so they must never act as paths ---
+WINDOWS_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+FORBIDDEN_TITLE_CHARS = set('<>:"/\\|?*')
+
+def validate_book_title(title: str) -> str:
+    """Return the trimmed title, or raise ValueError with a reason the admin can act on.
+    Letters of any language, digits, spaces, apostrophes, brackets and most punctuation are allowed."""
+    t = (title or "").strip()
+    if not t:
+        raise ValueError("Book title cannot be empty.")
+    if len(t) > 150:
+        raise ValueError("Book title must be 150 characters or fewer.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in t):
+        raise ValueError("Book title contains invalid characters.")
+    bad = sorted({ch for ch in t if ch in FORBIDDEN_TITLE_CHARS})
+    if bad:
+        raise ValueError("Book title cannot contain these characters: " + " ".join(bad))
+    if t.endswith("."):
+        raise ValueError("Book title cannot end with a full stop.")
+    if t.split(".")[0].strip().upper() in WINDOWS_RESERVED_NAMES:
+        raise ValueError("That title is a reserved name on Windows. Please choose another.")
+    return t
+
+def book_image_dir(title: str) -> str:
+    """The folder for a book's page images. Raises ValueError unless it is a direct child of Archive_Images."""
+    path = os.path.realpath(os.path.join(ARCHIVE_DIR, title))
+    root = os.path.normcase(ARCHIVE_DIR)
+    if os.path.normcase(os.path.dirname(path)) != root or os.path.normcase(path) == root:
+        raise ValueError("Unsafe book folder.")
+    return path
+
 @app.get("/images/{file_path:path}")
 async def serve_image(file_path: str):
     target_path = resolve_archive_file(file_path)
@@ -410,7 +438,8 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str):
     was_cancelled = False
     try:
         proc = subprocess.Popen(
-            [sys.executable, "pdf_processor.py", "--pdf-path", pdf_path, "--book-id", book_id, "--status-file", status_file],
+            # "--book-id=<title>" keeps a title that starts with "-" from being read as an option
+            [sys.executable, "pdf_processor.py", "--pdf-path", pdf_path, f"--book-id={book_id}", "--status-file", status_file],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -459,10 +488,9 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str):
                 import time
                 time.sleep(1.5)  # Give Windows time to release the file locks!
                 
-                # Match exactly how pdf_processor.py creates the folder name
-                image_dir = os.path.join("Archive_Images", book_id.strip())
-                if os.path.exists(image_dir):
-                    import shutil
+                # Same folder pdf_processor.py writes to; book_image_dir() refuses anything outside Archive_Images
+                image_dir = book_image_dir(book_id)
+                if os.path.isdir(image_dir):
                     shutil.rmtree(image_dir)
                 msg = "Processing forcefully cancelled by admin. All files rolled back."
             except Exception as cleanup_err:
@@ -481,7 +509,23 @@ async def upload_pdf_book(
 ):
     if not file.filename.lower().endswith('.pdf'):
         raise HTTPException(status_code=400, detail="Only PDF files are allowed.")
-    
+    try:
+        book_id = validate_book_title(book_id)
+        new_dir = book_image_dir(book_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # On Windows "Report" and "report" would share one image folder, so refuse a title that differs only by case
+    conn = get_db_connection()
+    try:
+        for (existing,) in conn.execute("SELECT DISTINCT book_id FROM archives"):
+            try:
+                if existing != book_id and os.path.normcase(book_image_dir(existing)) == os.path.normcase(new_dir):
+                    raise HTTPException(status_code=409, detail=f"A book named '{existing}' already uses this folder. Use the same spelling or a different title.")
+            except ValueError:
+                continue
+    finally:
+        conn.close()
+
     with pdf_lock:
         if pdf_status.get("running"):
             return JSONResponse(status_code=409, content={"status": "already_running", "message": "A PDF is currently being processed."})
@@ -725,19 +769,43 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
         if not row or not pwd_context.verify(payload.password, row[0]):
             raise HTTPException(status_code=401, detail="Incorrect admin password.")
         
-        deleted_count = 0
-        for book_id in payload.books:
-            safe_book_id = sanitize_book_id(book_id)
-            cursor.execute("DELETE FROM archives WHERE book_id = ?", (safe_book_id,))
-            
-            image_dir = os.path.join("Archive_Images", safe_book_id)
-            if os.path.exists(image_dir):
-                try: shutil.rmtree(image_dir)
-                except: pass
-            deleted_count += 1
-            
+        # Titles are used exactly as stored (no character stripping), so the right book is deleted
+        # and a title like "Jinnah's Letters" or an Urdu title can never turn into "" (all of Archive_Images).
+        deleted, not_found, folders = [], [], []
+        for book_id in dict.fromkeys(payload.books):
+            if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? LIMIT 1", (book_id,)).fetchone() is None:
+                not_found.append(book_id)
+                continue
+            cursor.execute("DELETE FROM archives WHERE book_id = ?", (book_id,))
+            deleted.append(book_id)
+            try:
+                folders.append(book_image_dir(book_id))
+            except ValueError:
+                pass  # a title that cannot be a safe folder never had one
         conn.commit()
-        return {"status": "success", "message": f"Successfully deleted {deleted_count} book(s) and their images."}
+
+        # Keep a folder that another remaining book still uses (case-insensitive names on Windows)
+        in_use = set()
+        for (remaining,) in cursor.execute("SELECT DISTINCT book_id FROM archives"):
+            try:
+                in_use.add(os.path.normcase(book_image_dir(remaining)))
+            except ValueError:
+                continue
+        image_errors = 0
+        for folder in folders:
+            if os.path.normcase(folder) in in_use or not os.path.isdir(folder):
+                continue
+            try:
+                shutil.rmtree(folder)
+            except OSError:
+                image_errors += 1
+
+        message = f"Successfully deleted {len(deleted)} book(s) and their images."
+        if not_found:
+            message += f" Not found: {', '.join(not_found)}."
+        if image_errors:
+            message += f" {image_errors} image folder(s) could not be removed."
+        return {"status": "success", "message": message}
     except HTTPException:
         raise
     except Exception as e:

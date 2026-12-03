@@ -75,8 +75,12 @@ def get_robust_connection(db_path, retries=5):
 def process_pdf(pdf_path, book_id, status_file, db_path="archives.db"):
     """Full Pipeline: Rip PDF -> Run OCR -> Bulk Insert into SQLite archives table."""
     safe_book_id = book_id.strip()
-    image_dir = os.path.join("Archive_Images", safe_book_id)
-    
+    # The title is also the folder name: refuse anything that is not a direct child of Archive_Images
+    archive_root = os.path.realpath("Archive_Images")
+    image_dir = os.path.realpath(os.path.join(archive_root, safe_book_id))
+    if not safe_book_id or os.path.normcase(os.path.dirname(image_dir)) != os.path.normcase(archive_root):
+        raise SystemExit("[PDF Processor] Refusing a book title that is not a safe folder name.")
+
     # Step A: Rip PDF
     update_progress(status_file, "Initializing PDF engine...", 2)
     print(f"\n[PDF Processor] Starting rasterization for book: '{safe_book_id}'")
