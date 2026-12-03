@@ -4,7 +4,10 @@ __pycache__/
 
 # Databases & Heavy Media
 archives.db
+archives.db-wal
+archives.db-shm
 Archive_Images/
+Web_Cache/
 PDF BOOKS/
 
 # Temporary & Log Files

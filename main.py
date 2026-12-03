@@ -175,6 +175,29 @@ def _clear_login_failures(keys):
         for key, _ in keys:
             login_failures.pop(key, None)
 
+# --- Fast page lookups ---
+# "archives" is an FTS5 full-text table: a plain WHERE book_id = ? AND page_number = ? reads every
+# row in it. Asking the full-text index for the page first, then checking the exact values, is
+# hundreds of times faster on a large collection.
+def fts_phrase(text) -> str:
+    return '"' + str(text).replace('"', '""') + '"'
+
+def page_rows(cursor, book_id: str, page_number, columns: str = "word, left, top, width, height", order: str = "ORDER BY top ASC, left ASC"):
+    match = f"page_number : {fts_phrase(page_number)} AND book_id : {fts_phrase(book_id)}"
+    rows = []
+    try:
+        rows = cursor.execute(f"SELECT {columns} FROM archives WHERE archives MATCH ? AND book_id = ? AND page_number = ? {order}",
+                              (match, book_id, str(page_number))).fetchall()
+    except sqlite3.OperationalError:
+        pass
+    if not rows:  # a title made only of punctuation has no index words: fall back to the slow exact search
+        rows = cursor.execute(f"SELECT {columns} FROM archives WHERE book_id = ? AND page_number = ? {order}",
+                              (book_id, str(page_number))).fetchall()
+    return rows
+
+def page_exists(cursor, book_id: str, page_number) -> bool:
+    return bool(page_rows(cursor, book_id, page_number, columns="1", order="LIMIT 1"))
+
 # --- Database Helper ---
 def get_db_connection(db_path='archives.db'):
     conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
@@ -284,6 +307,7 @@ app.add_middleware(
     allow_credentials=False, # Must be False when origins is "*"
     allow_methods=["*"],
     allow_headers=["*"],
+    max_age=86400,  # browsers remember the cross-site permission check for a day (each check costs ~0.6 s via ngrok)
 )
 
 os.makedirs('Archive_Images', exist_ok=True)
@@ -342,14 +366,75 @@ def book_image_dir(title: str) -> str:
         raise ValueError("Unsafe book folder.")
     return path
 
+# --- Screen-sized copies of page images ---
+# Scanned pages are about 3000x4000 px and 2-3 MB, which takes seconds per page through ngrok.
+# Readers get a 1400 px wide copy (about 250 KB). It is made once and kept in Web_Cache;
+# the original stays untouched for OCR and is still served with ?full=1.
+WEB_CACHE_DIR = os.path.realpath('Web_Cache')
+WEB_IMAGE_MAX_WIDTH = 1400
+WEB_IMAGE_QUALITY = 75
+
+def web_copy_path(original: str) -> str:
+    rel = os.path.relpath(original, ARCHIVE_DIR)
+    return os.path.join(WEB_CACHE_DIR, rel)
+
+def get_web_copy(original: str):
+    """Return a path to the screen-sized copy, creating it if needed; None means serve the original."""
+    target = web_copy_path(original)
+    try:
+        if os.path.exists(target) and os.path.getmtime(target) >= os.path.getmtime(original):
+            return target
+        import cv2  # already installed for the OCR processor; imported here so the server starts without it
+        img = cv2.imread(original)
+        if img is None:
+            return None
+        h, w = img.shape[:2]
+        if w > WEB_IMAGE_MAX_WIDTH:
+            img = cv2.resize(img, (WEB_IMAGE_MAX_WIDTH, int(h * WEB_IMAGE_MAX_WIDTH / w)), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, WEB_IMAGE_QUALITY,
+                                             cv2.IMWRITE_JPEG_PROGRESSIVE, 1, cv2.IMWRITE_JPEG_OPTIMIZE, 1])
+        if not ok:
+            return None
+        if len(buf) >= os.path.getsize(original):
+            return None  # already small: the original is fine
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        tmp = f"{target}.{uuid.uuid4().hex}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(buf.tobytes())
+        os.replace(tmp, target)  # atomic, so two readers asking at once never see half a file
+        return target
+    except Exception as e:
+        print(f"[Images] Could not make a screen copy of {original}: {e}")
+        return None
+
+def clear_web_copies(book_id: str):
+    """Drop a book's screen copies (after it is replaced or deleted)."""
+    folder = os.path.join(WEB_CACHE_DIR, os.path.basename(book_image_dir(book_id)))
+    if os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+
+def prepare_web_copies(book_id: str):
+    """Make every page's screen copy in the background after an upload, so first readers are fast too."""
+    try:
+        folder = book_image_dir(book_id)
+        for name in sorted(os.listdir(folder)):
+            if re.fullmatch(r"page_\d+\.jpg", name):
+                get_web_copy(os.path.join(folder, name))
+    except Exception as e:
+        print(f"[Images] Preparing screen copies for '{book_id}' stopped: {e}")
+
 @app.get("/images/{file_path:path}")
-async def serve_image(file_path: str):
+def serve_image(file_path: str, full: int = 0):
     target_path = resolve_archive_file(file_path)
     if target_path is None:
         raise HTTPException(status_code=404, detail="Image not found")
+    if not full and target_path.lower().endswith(".jpg"):
+        target_path = get_web_copy(target_path) or target_path
 
     # Returning it as a FileResponse forces FastAPI to attach all your CORS headers!
-    return FileResponse(target_path, media_type=ALLOWED_IMAGE_TYPES[os.path.splitext(target_path)[1].lower()])
+    # Browsers may reuse the picture for 10 minutes (pages change only when a book is re-uploaded).
+    return FileResponse(target_path, media_type=ALLOWED_IMAGE_TYPES[os.path.splitext(target_path)[1].lower()],
+                        headers={"Cache-Control": "public, max-age=600"})
 
 # --- WebSocket Endpoint ---
 @app.websocket("/ws/updates")
@@ -518,6 +603,8 @@ def publish_staged_book(book_id: str, job_id: str):
         raise
     if had_old:
         shutil.rmtree(old, ignore_errors=True)
+    clear_web_copies(book_id)  # screen copies of the replaced pages are out of date
+    invalidate_book_caches()
 
 def discard_leftover_staging():
     """At startup no upload is running, so anything still staged is from a crash or restart."""
@@ -586,6 +673,7 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: st
             _retry_os(os.replace, pdf_path, os.path.join(staging_dir_for(job_id), "original.pdf"))
             publish_staged_book(book_id, job_id)
             published = True
+            threading.Thread(target=prepare_web_copies, args=(book_id,), daemon=True).start()
             msg = f"Book '{book_id}' successfully uploaded and indexed!"
         else:
             msg = f"PDF Processing failed: {stderr_data[-300:]} The published library was not changed."
@@ -874,16 +962,31 @@ def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
         
     finally:
         conn.close()
+# The book list is read on every home page visit, and listing distinct titles scans the whole
+# text table. It only changes when a book is published or deleted, so it is kept in memory.
+_book_list_cache = {"books": None, "at": 0.0}
+_book_list_lock = threading.Lock()
+BOOK_LIST_TTL_SECONDS = 60  # safety net in case the database is changed outside the app
+
+def invalidate_book_caches():
+    with _book_list_lock:
+        _book_list_cache["books"] = None
+
 @app.get("/admin/books")
 def get_all_books():
+    with _book_list_lock:
+        if _book_list_cache["books"] is not None and time.time() - _book_list_cache["at"] < BOOK_LIST_TTL_SECONDS:
+            return {"books": list(_book_list_cache["books"])}
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT DISTINCT book_id FROM archives ORDER BY book_id ASC")
         books = [row[0] for row in cursor.fetchall()]
-        return {"books": books}
     finally:
         conn.close()
+    with _book_list_lock:
+        _book_list_cache.update(books=books, at=time.time())
+    return {"books": books}
 
 @app.delete("/admin/books")
 def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_current_admin)):
@@ -924,8 +1027,10 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
                 continue
             try:
                 shutil.rmtree(folder)
+                shutil.rmtree(os.path.join(WEB_CACHE_DIR, os.path.basename(folder)), ignore_errors=True)
             except OSError:
                 image_errors += 1
+        invalidate_book_caches()
 
         message = f"Successfully deleted {len(deleted)} book(s) and their images."
         if not_found:
@@ -990,7 +1095,8 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
 
             # --- FALLBACK: MULTI-WORD INTERSECT ---
             if not rows and len(clean_query.split()) > 1:
-                terms = clean_query.split()
+                # Each distinct word costs one index lookup, so repeated words are looked up once
+                terms = list(dict.fromkeys(t.lower() for t in clean_query.split()))
                 intersect_queries = [f"SELECT book_id, page_number FROM archives WHERE word MATCH ? {filter_sql}"] * len(terms)
                 
                 intersect_params = []
@@ -1007,8 +1113,7 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
                 clean_search = re.sub(r'[^a-z0-9 ]', '', clean_query.lower())
                 
                 for b_id, p_num in candidate_pages:
-                    cursor.execute("SELECT word FROM archives WHERE book_id = ? AND page_number = ? ORDER BY top ASC, left ASC", (b_id, p_num))
-                    full_page_text = " ".join([r[0] for r in cursor.fetchall()]).lower()
+                    full_page_text = " ".join(r[0] for r in page_rows(cursor, b_id, p_num, columns="word")).lower()
                     clean_page = re.sub(r'[^a-z0-9 ]', '', full_page_text)
                     
                     # Only keep the page if the sentence actually exists intact
@@ -1034,14 +1139,15 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
                     rows = cursor.fetchall()
         else:
             # --- NO KEYWORD, ONLY PAGE NUMBER (AND POSSIBLY BOOK) ---
+            # The full-text index finds that page number in every book first (a plain filter reads every row)
             sql_page_only = f"""
-                SELECT book_id, page_number, word, left, top, width, height 
-                FROM archives 
-                WHERE 1=1 {filter_sql}
+                SELECT book_id, page_number, word, left, top, width, height
+                FROM archives
+                WHERE archives MATCH ? {filter_sql}
                 ORDER BY book_id ASC, CAST(page_number AS INTEGER) ASC, top ASC, left ASC
                 LIMIT 1500
             """
-            cursor.execute(sql_page_only, filter_params)
+            cursor.execute(sql_page_only, [f"page_number : {fts_phrase(clean_page)}"] + filter_params)
             rows = cursor.fetchall()
 
         # 3. Format Results
@@ -1114,15 +1220,8 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
         conn.execute("PRAGMA journal_mode=WAL;")
         try:
             cursor = conn.cursor()
-            sql = """
-                SELECT word, left, top, width, height 
-                FROM archives 
-                WHERE book_id = ? AND page_number = ?
-                ORDER BY top ASC, left ASC
-            """
-            cursor.execute(sql, (book_id, str(page_int)))
-            rows = cursor.fetchall()
-            
+            rows = page_rows(cursor, book_id, page_int)  # uses the full-text index, see page_rows()
+
             page_data = []
             for row in rows:
                 word, left, top, width, height = row
@@ -1167,8 +1266,7 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload):
         try:
             cursor = conn.cursor()
             # Only pages that exist can be corrected; otherwise approving would create a fake book
-            if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
-                              (payload.book_id, page_number)).fetchone() is None:
+            if not page_exists(cursor, payload.book_id, page_number):
                 raise HTTPException(status_code=404, detail="That book page does not exist.")
             cursor.execute(
                 "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
@@ -1232,13 +1330,13 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
                 return {"status": "rejected"}, None
 
             # approve
-            if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
-                              (book_id, page_number)).fetchone() is None:
+            if not page_exists(cursor, book_id, page_number):
                 raise HTTPException(status_code=409, detail="That page no longer exists (the book was deleted or replaced). Reject this suggestion instead.")
             cursor.execute("UPDATE pending_edits SET status = 'approved' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
             if cursor.rowcount != 1:
                 raise HTTPException(status_code=409, detail="This suggestion was already decided.")
-            cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
+            old_rows = page_rows(cursor, book_id, page_number, columns="rowid", order="")
+            cursor.executemany("DELETE FROM archives WHERE rowid = ?", old_rows)
             cursor.execute(
                 "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
                 (book_id, page_number, sanitize_page_html(raw_html))
