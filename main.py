@@ -1069,6 +1069,22 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
 
     return results
 
+@app.get("/api/book-pages/{book_id}")
+def get_book_page_count(book_id: str, response: Response):
+    """How many pages a book has (its highest page_N.jpg), so the reader can stop at the last page.
+    Reads the folder only, no database, so it is cheap."""
+    try:
+        folder = book_image_dir(book_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Book not found")
+    if not os.path.isdir(folder):
+        raise HTTPException(status_code=404, detail="Book not found")
+    numbers = [int(m.group(1)) for name in os.listdir(folder) if (m := re.fullmatch(r"page_(\d+)\.jpg", name))]
+    if not numbers:
+        raise HTTPException(status_code=404, detail="Book not found")
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return {"pages": max(numbers)}
+
 @app.get("/api/page/{book_id}/{page_num}")
 async def get_digital_page(request: Request, response: Response, book_id: str, page_num: str):
     ip = request.client.host

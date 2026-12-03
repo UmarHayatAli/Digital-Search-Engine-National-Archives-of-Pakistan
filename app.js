@@ -39,6 +39,117 @@ function escapeHTML(text) {
     return String(text).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 }
 
+// --- PAGE LOADER: one place that fetches page images and page text ---
+// Every request goes through ngrok (about 0.6 s each) and page images are large, so:
+//  - results are cached, so going back to a page or a prefetched page is instant;
+//  - downloads that are no longer wanted are cancelled when the reader moves on;
+//  - each caller passes a view number and ignores results for an older view, so the scan
+//    and the text on screen always belong to the same page, however fast pages are turned.
+const NGROK_HEADERS = { 'ngrok-skip-browser-warning': 'true' };
+const pageCache = new Map();           // key -> { promise, controller, done }
+const PAGE_CACHE_LIMIT = 16;
+const TEXT_CACHE_MS = 2 * 60 * 1000;   // page text can change when a correction is approved
+
+function pageImageUrl(bookId, page) {
+    // encodeURIComponent keeps titles containing # ? % or spaces working
+    return `${API_BASE_URL}/images/${encodeURIComponent(bookId)}/page_${page}.jpg`;
+}
+function parseReaderUrl(url) {
+    const parts = String(url || '').split('?')[0].split('/');
+    const m = (parts[parts.length - 1] || '').match(/page_(\d+)\.jpg/i);
+    let bookId = parts[parts.length - 2] || '';
+    try { bookId = decodeURIComponent(bookId); } catch (e) { /* keep as is */ }
+    return { bookId, page: m ? parseInt(m[1], 10) : null };
+}
+function imageInUse(objectUrl) {
+    return ['modalImage', 'leftImage', 'adminViewImage'].some(id => {
+        const el = document.getElementById(id);
+        return el && el.src === objectUrl;
+    });
+}
+function forgetCacheEntry(key) {
+    const entry = pageCache.get(key);
+    if (!entry) return;
+    pageCache.delete(key);
+    if (!entry.done) entry.controller.abort();
+    entry.promise.then(v => { if (v && v.objectUrl && !imageInUse(v.objectUrl)) URL.revokeObjectURL(v.objectUrl); }).catch(() => {});
+}
+function cachedFetch(key, loader) {
+    const hit = pageCache.get(key);
+    if (hit && !(hit.expires && hit.expires < Date.now())) {
+        pageCache.delete(key); pageCache.set(key, hit);   // most recently used goes last
+        return hit.promise;
+    }
+    if (hit) forgetCacheEntry(key);
+    const controller = new AbortController();
+    const entry = { controller, done: false, expires: key.startsWith('txt:') ? Date.now() + TEXT_CACHE_MS : 0 };
+    entry.promise = loader(controller.signal).then(v => {
+        entry.done = true;
+        if (!v.ok && !v.missing) pageCache.delete(key);   // do not keep network failures
+        return v;
+    });
+    pageCache.set(key, entry);
+    while (pageCache.size > PAGE_CACHE_LIMIT) forgetCacheEntry(pageCache.keys().next().value);
+    return entry.promise;
+}
+async function fetchWithRetry(url, signal, attempts = 3) {
+    for (let i = 0; i < attempts; i++) {
+        try {
+            const res = await fetch(url, { headers: NGROK_HEADERS, signal });
+            if (res.status === 404) return { res, missing: true };
+            if (res.ok) return { res };
+        } catch (e) {
+            if (signal.aborted) return { aborted: true };
+        }
+        if (i < attempts - 1) await new Promise(r => setTimeout(r, 700 * (i + 1)));
+    }
+    return {};
+}
+function fetchPageImage(bookId, page) {
+    const url = pageImageUrl(bookId, page);
+    return cachedFetch('img:' + url, async signal => {
+        const r = await fetchWithRetry(url, signal);
+        if (r.missing) return { ok: false, missing: true };
+        if (!r.res) return { ok: false };
+        return { ok: true, objectUrl: URL.createObjectURL(await r.res.blob()) };
+    });
+}
+function fetchPageText(bookId, page) {
+    const url = `${API_BASE_URL}/api/page/${encodeURIComponent(bookId)}/${encodeURIComponent(page)}`;
+    return cachedFetch('txt:' + url, async signal => {
+        const r = await fetchWithRetry(url, signal);
+        if (r.missing) return { ok: false, missing: true };
+        if (!r.res) return { ok: false };
+        const data = await r.res.json();
+        return data && data.length ? { ok: true, data } : { ok: false, missing: true };
+    });
+}
+function forgetPageText(bookId, page) {
+    forgetCacheEntry('txt:' + `${API_BASE_URL}/api/page/${encodeURIComponent(bookId)}/${encodeURIComponent(page)}`);
+}
+// Keep only the pages the reader may need next; cancel other unfinished downloads
+function cancelUnwantedDownloads(bookId, page) {
+    const wanted = new Set();
+    for (const p of [page - 1, page, page + 1]) {
+        wanted.add('img:' + pageImageUrl(bookId, p));
+        wanted.add('txt:' + `${API_BASE_URL}/api/page/${encodeURIComponent(bookId)}/${encodeURIComponent(p)}`);
+    }
+    for (const [key, entry] of [...pageCache]) {
+        if (!entry.done && !wanted.has(key)) forgetCacheEntry(key);
+    }
+}
+// Number of pages in a book, so the reader can stop at the last page (asked once per book)
+const pageCountCache = new Map();
+function fetchPageCount(bookId) {
+    if (!pageCountCache.has(bookId)) {
+        const p = fetch(`${API_BASE_URL}/api/book-pages/${encodeURIComponent(bookId)}`, { headers: NGROK_HEADERS })
+            .then(r => r.ok ? r.json() : null).then(d => (d && d.pages) || null).catch(() => null);
+        p.then(n => { if (!n) pageCountCache.delete(bookId); });
+        pageCountCache.set(bookId, p);
+    }
+    return pageCountCache.get(bookId);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     // --- CUSTOM ALERT FUNCTION ---
     const customAlertModal = document.getElementById('customAlertModal');
@@ -176,25 +287,29 @@ document.addEventListener('DOMContentLoaded', () => {
     nextBtn.style.display=idx<pageGroups.length-1?'inline-block':'none';
     emptyState.style.display='none';
     highlightOverlay.textContent=''; 
-    const targetUrl = `${API_BASE_URL}${encodeURI(pd[0].image_url)}`;
+    const bookId = pd[0].book_id, pageNo = parseInt(pd[0].page_number, 10);
+    const targetUrl = pageImageUrl(bookId, pageNo);
     currentOriginalImageUrl = targetUrl;
     leftImageContainer.style.display='block'; plIdle.style.display='none';
     plStatus.textContent=pd[0].page_number.replace('_',' ').toUpperCase(); plStatus.classList.add('on');
-    
-    async function attemptLoad(attempts) {
-        try {
-            const res = await fetch(targetUrl, { 
-                headers: { 'ngrok-skip-browser-warning': 'true' } 
-            });
-            if (!res.ok) throw new Error();
-            const blob = await res.blob();
+
+    // Only the newest result may set the picture: a slow image for an earlier result is ignored
+    const viewId = ++resultViewId;
+    leftImage.style.opacity = '0.3';
+    fetchPageImage(bookId, pageNo).then(r => {
+        if (viewId !== resultViewId) return;
+        leftImage.style.opacity = '1';
+        if (r.ok) {
             leftImage.onload = () => drawHL(leftImage, currentCoords, highlightOverlay);
-            leftImage.src = URL.createObjectURL(blob);
-        } catch (e) {
-            setTimeout(() => { attemptLoad(attempts + 1); }, 3000);
+            leftImage.src = r.objectUrl;
+        } else {
+            leftImage.removeAttribute('src');
+            leftImage.alt = 'Page image not available';
         }
-    }
-    attemptLoad(0);
+    });
+    // Fetch the next result's picture in the background so "Next" is instant
+    const nextGroup = pageGroups[idx + 1];
+    if (nextGroup && nextGroup.length) fetchPageImage(nextGroup[0].book_id, parseInt(nextGroup[0].page_number, 10));
   }
   
   function drawHL(imgEl, coords, overlayEl) {
@@ -259,6 +374,8 @@ document.addEventListener('DOMContentLoaded', () => {
   
   let currentReaderUrl='';
   let currentOriginalImageUrl='';
+  let resultViewId = 0;   // increases each time a different search result is shown
+  let readerViewId = 0;   // increases each time the reader opens or turns a page
   
   leftImageContainer.addEventListener('click',()=>{
     if(!leftImage.src||leftImageContainer.style.display==='none') return;
@@ -293,31 +410,63 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   
   function openModal(url){
+    const { bookId, page } = parseReaderUrl(url);
+    if (!page) return;
+    const viewId = ++readerViewId;          // anything that finishes for an older view is ignored
+    url = pageImageUrl(bookId, page);
+    currentReaderUrl = url;
     sessionStorage.setItem('readerUrl', url);
-    
-    fetch(url, { headers: { 'ngrok-skip-browser-warning': 'true' } })
-        .then(res => res.blob())
-        .then(blob => { modalImage.src = URL.createObjectURL(blob); });
-        
     readerModal.classList.add('open');
-    
-    const cleanUrl = url.split('?')[0]; 
-    const parts = cleanUrl.split('/');
-    const fn = parts[parts.length-1];
-    const bookId = decodeURIComponent(parts[parts.length-2]);
-    
-    modalCaption.textContent = decodeURI(fn).replace('.jpg','').replace(/_/g,' ').toUpperCase();
-    modalDocTitle.textContent = metaBookTitle.textContent || 'Document Reader';
-    loadDigitalPage(bookId, fn);
+
+    modalCaption.textContent = `PAGE ${page}`;
+    modalDocTitle.textContent = bookId || 'Document Reader';
+    cancelUnwantedDownloads(bookId, page);
+
+    // Dim the previous picture until the new one arrives, so an old page never sits beside new text
+    modalImage.style.opacity = '0.2';
+    if (modalHighlightOverlay) modalHighlightOverlay.textContent = '';
+    fetchPageImage(bookId, page).then(r => {
+        if (viewId !== readerViewId) return;
+        if (r.ok) {
+            modalImage.src = r.objectUrl;
+            modalImage.style.opacity = '1';
+        } else {
+            modalImage.removeAttribute('src');
+            if (modalHighlightOverlay) modalHighlightOverlay.innerHTML = '<div style="color:#ff6b6b; text-align:center; padding-top:40%;">Page image not available</div>';
+        }
+    });
+    loadDigitalPage(bookId, `page_${page}.jpg`, viewId);
+
+    // Know where the book ends, and fetch the neighbouring pages in the background
+    fetchPageCount(bookId).then(count => {
+        if (viewId !== readerViewId) return;
+        prevBookPage.disabled = page <= 1;
+        nextBookPage.disabled = !!count && page >= count;
+        for (const p of [page + 1, page - 1]) {
+            if (p >= 1 && (!count || p <= count)) { fetchPageImage(bookId, p); fetchPageText(bookId, p); }
+        }
+    });
   }
 
-  function turnBookPage(dir){
-    const rx=/page_(\d+)\.jpg/i, m=currentReaderUrl.match(rx);
-    if(!m) return;
-    let pg=parseInt(m[1])+dir; if(pg<1) return;
-    const nu=currentReaderUrl.replace(rx,`page_${pg}.jpg`);
-    currentReaderUrl = nu;
-    openModal(nu);
+  async function turnBookPage(dir){
+    const { bookId, page } = parseReaderUrl(currentReaderUrl);
+    if (!page) return;
+    const pg = page + dir;
+    if (pg < 1) return;
+    const count = await Promise.race([fetchPageCount(bookId), new Promise(r => setTimeout(() => r(null), 300))]);
+    if (count && pg > count) {
+        showReaderNotice(`This is the last page (${count}).`);
+        return;
+    }
+    if (parseReaderUrl(currentReaderUrl).page !== page) return;  // another turn happened while waiting
+    openModal(pageImageUrl(bookId, pg));
+  }
+
+  function showReaderNotice(text) {
+    copyMsg.textContent = text;
+    copyMsg.style.display = 'inline-block';
+    clearTimeout(showReaderNotice.timer);
+    showReaderNotice.timer = setTimeout(() => { copyMsg.style.display = 'none'; }, 2000);
   }
   prevBookPage.addEventListener('click',()=>turnBookPage(-1));
   nextBookPage.addEventListener('click',()=>turnBookPage(1));
@@ -422,26 +571,23 @@ document.addEventListener('DOMContentLoaded', () => {
     return { paragraphs, medH };
   }
   
-  window.loadDigitalPage = async function(bookId, fileName) {
+  window.loadDigitalPage = async function(bookId, fileName, viewId = readerViewId) {
     rmLoading.style.display = 'block';
     rmError.style.display = 'none';
     rmReadContainer.style.display = 'none';
     exitEditMode();
-    
-    if(modalHighlightOverlay) modalHighlightOverlay.textContent = '';
+
     rmReadContainer.innerHTML = '';
     currentDigitalData = null;
-    
+
     const match = fileName.match(/\d+/);
     if(!match) return showErrorState();
-    
+
     try {
-      const res = await fetch(`${API_BASE_URL}/api/page/${encodeURIComponent(bookId)}/${encodeURIComponent(match[0])}`, {
-          headers: { 'ngrok-skip-browser-warning': 'true' }
-      });
-      if(!res.ok) return showErrorState();
-      const data = await res.json();
-      if (!data || data.length === 0) return showErrorState();
+      const r = await fetchPageText(bookId, match[0]);
+      if (viewId !== readerViewId) return;   // the reader has moved to another page meanwhile
+      if (!r.ok) return showErrorState();
+      const data = r.data;
       currentDigitalData = data;
       rmLoading.style.display = 'none';
       
@@ -450,10 +596,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if(modalImage.complete) drawHL(modalImage, currentDigitalData, modalHighlightOverlay);
       else modalImage.onload = () => drawHL(modalImage, currentDigitalData, modalHighlightOverlay);
     } catch(e) {
-      showErrorState();
+      if (viewId === readerViewId) showErrorState();
     }
   }
-  
+
   function showErrorState() {
     rmLoading.style.display = 'none';
     rmError.textContent = "Page text not available for this page.";
@@ -1108,11 +1254,11 @@ document.addEventListener('DOMContentLoaded', () => {
       adminToolbar.style.opacity = '1';
       adminToolbar.style.pointerEvents = 'auto';
       adminPlaceholderText.style.display = 'none';
-      const imgPath = encodeURI(`/images/${edit.book_id}/page_${edit.page_number}.jpg`);
-      
-      fetch(`${API_BASE_URL}${imgPath}`, { headers: { 'ngrok-skip-browser-warning': 'true' } })
-          .then(res => res.blob())
-          .then(blob => { adminViewImage.src = URL.createObjectURL(blob); });
+      const adminViewId = selectEdit.viewId = (selectEdit.viewId || 0) + 1;
+      adminViewImage.removeAttribute('src');
+      fetchPageImage(edit.book_id, parseInt(edit.page_number, 10)).then(r => {
+          if (adminViewId === selectEdit.viewId && r.ok) adminViewImage.src = r.objectUrl;  // ignore a slow image for a previously clicked edit
+      });
           
       adminViewOld.innerHTML = '<div style="font-style:italic;">Loading current text...</div>';
       
@@ -1408,13 +1554,14 @@ document.addEventListener('DOMContentLoaded', () => {
           
           if (data.event === 'EDIT_APPROVED') {
               // Updates the public reader when an admin approves an edit
-              if (readerModal.classList.contains('open') && 
-                  currentReaderUrl.includes(data.book_id) && 
-                  currentReaderUrl.includes(`page_${data.page_number}.jpg`)) {
-                  
-                  window.loadDigitalPage(data.book_id, `page_${data.page_number}.jpg`);
+              forgetPageText(data.book_id, data.page_number);   // the cached text is now out of date
+              const shown = parseReaderUrl(currentReaderUrl);   // compares the decoded title, so titles with spaces work
+              const editing = rmEditContainer.getAttribute('contenteditable') === 'true';
+              if (readerModal.classList.contains('open') && !editing &&
+                  shown.bookId === data.book_id && String(shown.page) === String(data.page_number)) {
+                  window.loadDigitalPage(data.book_id, `page_${data.page_number}.jpg`, readerViewId);
               }
-          } 
+          }
           else if (data.event === 'NEW_EDIT_SUGGESTED') {
               // NEW: Updates the Admin Dashboard instantly when a user submits an edit
               if (adminPanel.classList.contains('open')) {

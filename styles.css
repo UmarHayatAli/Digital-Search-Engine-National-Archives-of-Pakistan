@@ -575,6 +575,7 @@ body{font-family:'Inter',sans-serif;color:var(--ink)}
 }
 .rm-nav svg{width:17px;height:17px;stroke-width:1.5;fill:none;stroke:currentColor}
 .rm-nav:hover{background:rgba(200,168,75,0.09);border-color:rgba(200,168,75,0.28);color:var(--gold-2)}
+.rm-nav:disabled{opacity:0.25;cursor:default;pointer-events:none}
 .rm-split-container {
   display: flex; flex: 1; gap: 1.25rem; min-height: 0; min-width: 0; overflow: hidden; width: 100%;
 }
