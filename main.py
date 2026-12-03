@@ -198,6 +198,40 @@ def page_rows(cursor, book_id: str, page_number, columns: str = "word, left, top
 def page_exists(cursor, book_id: str, page_number) -> bool:
     return bool(page_rows(cursor, book_id, page_number, columns="1", order="LIMIT 1"))
 
+# --- Approved corrections ---
+# A corrected page is one row at (0, 0, 0, 0) in "archives" holding its plain text (for search),
+# plus its formatted HTML in page_html (for display and the PDF download).
+def is_corrected_row(left, top, width, height) -> bool:
+    return int(left) == 0 and int(top) == 0 and int(width) == 0 and int(height) == 0
+
+def corrected_html(cursor, book_id: str, page_number, stored_word: str) -> str:
+    row = cursor.execute("SELECT html FROM page_html WHERE book_id = ? AND page_number = ?",
+                         (book_id, str(page_number))).fetchone()
+    return row[0] if row else sanitize_page_html(stored_word)  # rows approved before this change hold HTML
+
+def migrate_corrected_pages():
+    """Once per corrected page: move its HTML into page_html and leave only its text in the search table."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT rowid, book_id, page_number, word FROM archives "
+                            "WHERE left = 0 AND top = 0 AND width = 0 AND height = 0").fetchall()
+        moved = 0
+        for rowid, book_id, page_number, word in rows:
+            if conn.execute("SELECT 1 FROM page_html WHERE book_id = ? AND page_number = ?", (book_id, page_number)).fetchone():
+                continue
+            html = sanitize_page_html(word)
+            conn.execute("INSERT OR REPLACE INTO page_html (book_id, page_number, html) VALUES (?, ?, ?)", (book_id, page_number, html))
+            conn.execute("UPDATE archives SET word = ? WHERE rowid = ?", (visible_text(html).strip(), rowid))
+            moved += 1
+        conn.commit()
+        if moved:
+            print(f"[Startup] Moved {moved} corrected page(s) to the new format.")
+    except Exception as e:
+        conn.rollback()
+        print(f"[Startup] Could not update corrected pages: {e}")
+    finally:
+        conn.close()
+
 # --- Database Helper ---
 def get_db_connection(db_path='archives.db'):
     conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
@@ -237,6 +271,15 @@ def init_admin_db():
             )
         ''')
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_staging_rows_job ON staging_rows(job_id)")
+
+        # The formatted HTML of approved corrections. The search table gets only their readable
+        # text, so searching "strong" or "style" no longer matches the tag names inside them.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS page_html (
+                book_id TEXT, page_number TEXT, html TEXT,
+                PRIMARY KEY (book_id, page_number)
+            )
+        ''')
 
         # Existing databases get the new column; current admins are not forced to change anything
         columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
@@ -294,6 +337,7 @@ manager = ConnectionManager()
 async def lifespan(app: FastAPI):
     init_admin_db()
     discard_leftover_staging()
+    migrate_corrected_pages()
     print("Database connected. FTS5 Search Engine Active.")
     yield 
     print("Shutting down cleanly.")
@@ -590,6 +634,7 @@ def publish_staged_book(book_id: str, job_id: str):
         try:
             with conn:  # one transaction: readers see the old book or the new one, never a mix
                 conn.execute("DELETE FROM archives WHERE book_id = ?", (book_id,))
+                conn.execute("DELETE FROM page_html WHERE book_id = ?", (book_id,))  # corrections belonged to the old copy
                 conn.execute("INSERT INTO archives (book_id, page_number, word, left, top, width, height) "
                              "SELECT ?, page_number, word, left, top, width, height FROM staging_rows WHERE job_id = ?",
                              (book_id, job_id))
@@ -936,10 +981,10 @@ def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
             page_data = pages[p_key]
             
             # Identify if it is an Admin-Approved Edit or Raw OCR
-            if len(page_data) == 1 and page_data[0]["left"] == 0 and page_data[0]["top"] == 0:
-                # Cleaned again here: rows approved before this fix may hold unsafe HTML,
-                # and the PDF builder would otherwise load files named in <img> tags.
-                html_content += sanitize_page_html(page_data[0]["word"])
+            if len(page_data) == 1 and is_corrected_row(page_data[0]["left"], page_data[0]["top"], page_data[0]["width"], page_data[0]["height"]):
+                # Safe HTML only (corrected_html cleans older rows): the PDF builder would otherwise
+                # load files named in <img> tags.
+                html_content += corrected_html(cursor, book_id, p_key, page_data[0]["word"])
             else:
                 html_content += parse_ocr_to_html(page_data)
             
@@ -1007,6 +1052,7 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
                 not_found.append(book_id)
                 continue
             cursor.execute("DELETE FROM archives WHERE book_id = ?", (book_id,))
+            cursor.execute("DELETE FROM page_html WHERE book_id = ?", (book_id,))
             deleted.append(book_id)
             try:
                 folders.append(book_image_dir(book_id))
@@ -1051,7 +1097,8 @@ reader_rate_limiter_lock = threading.Lock()
 
 @app.get("/search")
 def search_archives(query: str = "", book_id: str = "all", page: str = ""):
-    clean_query = re.sub(r'[*^""\-()]', '', query).strip()
+    # Punctuation becomes a space (not deleted), so "1947-48" searches "1947 48" as the index stores it
+    clean_query = " ".join(re.sub(r'[*^"()\-:{}\[\]+]+', ' ', query).split())
     clean_book = book_id.strip()
     clean_page = page.strip()
 
@@ -1085,9 +1132,10 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
             # --- EXACT MATCH ATTEMPT ---
             exact_fts_query = f'"{clean_query}"'
             sql_exact = f"""
-                SELECT book_id, page_number, word, left, top, width, height 
-                FROM archives 
+                SELECT book_id, page_number, word, left, top, width, height
+                FROM archives
                 WHERE word MATCH ? {filter_sql}
+                ORDER BY rank
                 LIMIT 500
             """
             cursor.execute(sql_exact, [exact_fts_query] + filter_params)
@@ -1110,11 +1158,13 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
                 # --- NEW: PYTHON PROXIMITY FILTER ---
                 # Glues split boxes together and bans randomly scattered words!
                 valid_pages = []
-                clean_search = re.sub(r'[^a-z0-9 ]', '', clean_query.lower())
-                
+                # Letters of any language count (the old a-z filter emptied Urdu queries, so every page "matched")
+                normalise = lambda s: " ".join(re.sub(r"[\W_]+", " ", s.lower()).split())
+                clean_search = normalise(clean_query)
+
                 for b_id, p_num in candidate_pages:
-                    full_page_text = " ".join(r[0] for r in page_rows(cursor, b_id, p_num, columns="word")).lower()
-                    clean_page = re.sub(r'[^a-z0-9 ]', '', full_page_text)
+                    full_page_text = " ".join(r[0] for r in page_rows(cursor, b_id, p_num, columns="word"))
+                    clean_page = normalise(full_page_text)
                     
                     # Only keep the page if the sentence actually exists intact
                     if clean_search in clean_page:
@@ -1168,7 +1218,9 @@ def search_archives(query: str = "", book_id: str = "all", page: str = ""):
             })
 
     except Exception as e:
+        # Reported as an error, not as "no results", so readers know to try again
         print(f"Search API Error: {str(e)}")
+        return JSONResponse(status_code=500, content={"error": "The search could not be completed. Please try again."})
     finally:
         if conn is not None:
             conn.close()
@@ -1231,8 +1283,8 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
                 })
             # An approved correction is stored as one HTML row at (0, 0). Clean it on the way out
             # as well, so corrections approved before this fix cannot run scripts in readers.
-            if len(page_data) == 1 and page_data[0]["left"] == 0 and page_data[0]["top"] == 0:
-                page_data[0]["word"] = sanitize_page_html(page_data[0]["word"])
+            if len(page_data) == 1 and is_corrected_row(page_data[0]["left"], page_data[0]["top"], page_data[0]["width"], page_data[0]["height"]):
+                page_data[0]["word"] = corrected_html(cursor, book_id, page_int, page_data[0]["word"])
             return page_data
         except Exception:
             return None
@@ -1337,10 +1389,14 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
                 raise HTTPException(status_code=409, detail="This suggestion was already decided.")
             old_rows = page_rows(cursor, book_id, page_number, columns="rowid", order="")
             cursor.executemany("DELETE FROM archives WHERE rowid = ?", old_rows)
+            clean_html = sanitize_page_html(raw_html)
+            # Readable text goes into the search table, the formatted HTML into page_html
             cursor.execute(
                 "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
-                (book_id, page_number, sanitize_page_html(raw_html))
+                (book_id, page_number, visible_text(clean_html).strip())
             )
+            cursor.execute("INSERT OR REPLACE INTO page_html (book_id, page_number, html) VALUES (?, ?, ?)",
+                           (book_id, page_number, clean_html))
             # Other pending suggestions for this page were written against the old text. Approving one of
             # them later would silently undo this approval, so they are retired from the queue.
             cursor.execute("UPDATE pending_edits SET status = 'superseded' WHERE book_id = ? AND page_number = ? AND status = 'pending'",

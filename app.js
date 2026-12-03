@@ -251,7 +251,14 @@ document.addEventListener('DOMContentLoaded', () => {
     fetch(fetchUrl, {
         headers: { 'ngrok-skip-browser-warning': 'true' }
     })
-      .then(r=>{ if(!r.ok) throw new Error(); return r.json(); })
+      .then(async r=>{
+        if(!r.ok) {
+          // The server said why (search failed, too many searches): show that instead of "cannot connect"
+          const body = await r.json().catch(() => ({}));
+          throw new Error(body.error || body.detail || `The search could not be completed (error ${r.status}). Please try again.`);
+        }
+        return r.json();
+      })
       .then(data=>{
         if(data.length===0){
           rIdle.style.display='flex';
@@ -265,9 +272,12 @@ document.addEventListener('DOMContentLoaded', () => {
         sessionStorage.setItem('searchPageIdx', currentIndex);
         renderPage(currentIndex);
       })
-      .catch(()=>{
+      .catch(err=>{
         rIdle.style.display='flex';
-        emptyState.textContent='Cannot connect — ensure main.py is running.';
+        // fetch() rejects with a TypeError when the server cannot be reached at all
+        emptyState.textContent = (err instanceof TypeError || !err || !err.message)
+            ? 'Cannot connect to the archive server. Please try again later.'
+            : err.message;
         emptyState.style.display='block';
       })
       .finally(()=>{ searchBtn.disabled=false; loadingMsg.style.display='none'; });
