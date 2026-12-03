@@ -829,6 +829,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const closeAdminCredsBtn = document.getElementById('closeAdminCredsBtn');
   const newAdminUsername = document.getElementById('newAdminUsername');
   const newAdminPassword = document.getElementById('newAdminPassword');
+  const currentAdminPassword = document.getElementById('currentAdminPassword');
   const doUpdateCredsBtn = document.getElementById('doUpdateCredsBtn');
   const adminCredsMessage = document.getElementById('adminCredsMessage');
 
@@ -888,12 +889,17 @@ document.addEventListener('DOMContentLoaded', () => {
         clearInterval(pdfStatusInterval);
         pdfStatusInterval = null;
     }
+    // End the session on the server too, so a copied token stops working (best effort)
+    const oldToken = sessionStorage.getItem('adminToken');
+    if (oldToken) {
+        fetch(API_BASE_URL + '/admin/logout', { method: 'POST', headers: { 'Authorization': `Bearer ${oldToken}`, ...NGROK_HEADERS } }).catch(() => {});
+    }
     sessionStorage.removeItem('adminToken');
     sessionStorage.removeItem('mustChangePassword');
     sessionStorage.setItem('adminOpen', 'false');
     adminPanel.classList.remove('open');
   });
-  
+
   openAdminBtn.addEventListener('click', openAdminPanel);
 
   // Logged in with a default or generated password: only the password change is allowed until it is done
@@ -901,26 +907,29 @@ document.addEventListener('DOMContentLoaded', () => {
       sessionStorage.setItem('mustChangePassword', 'true');
       adminPanel.classList.remove('open');
       adminCredsModal.classList.add('open');
+      currentAdminPassword.value = '';
       newAdminUsername.value = '';
       newAdminPassword.value = '';
       adminCredsMessage.textContent = 'For security, set a new password (at least 10 characters) before using the admin portal.';
       adminCredsMessage.style.color = 'var(--gold-2)';
       adminCredsMessage.style.display = 'block';
-      newAdminUsername.focus();
+      currentAdminPassword.focus();
   }
 
   btnChangeCreds.addEventListener('click', () => {
       adminCredsModal.classList.add('open');
+      currentAdminPassword.value = '';
       newAdminUsername.value = '';
       newAdminPassword.value = '';
       adminCredsMessage.style.display = 'none';
   });
   closeAdminCredsBtn.addEventListener('click', () => adminCredsModal.classList.remove('open'));
   doUpdateCredsBtn.addEventListener('click', async () => {
+      const currentPassword = currentAdminPassword.value;
       const newUsername = newAdminUsername.value.trim();
       const newPassword = newAdminPassword.value;
-      if (!newUsername || !newPassword) {
-          adminCredsMessage.textContent = "Both fields are required.";
+      if (!currentPassword || !newUsername || !newPassword) {
+          adminCredsMessage.textContent = "All three fields are required.";
           adminCredsMessage.style.color = "#ff6b6b";
           adminCredsMessage.style.display = 'block';
           return;
@@ -942,7 +951,7 @@ document.addEventListener('DOMContentLoaded', () => {
                   'Content-Type': 'application/json',
                   'Authorization': `Bearer ${token}`
               },
-              body: JSON.stringify({ new_username: newUsername, new_password: newPassword })
+              body: JSON.stringify({ current_password: currentPassword, new_username: newUsername, new_password: newPassword })
           });
           const data = await res.json();
           if (res.ok) {

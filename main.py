@@ -114,6 +114,21 @@ class ResolveEditPayload(BaseModel):
 class UpdateCredentialsPayload(BaseModel):
     new_username: str
     new_password: str
+    current_password: str = ""  # required by the endpoint; missing gives "Current password is incorrect."
+
+# --- Audit log: who did what in the admin portal (one JSON object per line) ---
+AUDIT_LOG_FILE = os.path.join("logs", "admin_audit.log")
+_audit_lock = threading.Lock()
+
+def audit(event: str, **details):
+    record = {"time": datetime.utcnow().isoformat(timespec="seconds") + "Z", "event": event, **details}
+    try:
+        with _audit_lock:
+            os.makedirs("logs", exist_ok=True)
+            with open(AUDIT_LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"[Audit] Could not write the audit log: {e}")
 
 # --- Subprocess & State Tracking ---
 active_subprocesses = {}
@@ -285,6 +300,8 @@ def init_admin_db():
         columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
         if "must_change_password" not in columns:
             cursor.execute("ALTER TABLE admin_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        if "token_version" not in columns:
+            cursor.execute("ALTER TABLE admin_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
 
         cursor.execute("SELECT COUNT(*) FROM admin_users")
         if cursor.fetchone()[0] == 0:
@@ -502,14 +519,16 @@ def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT hashed_password, must_change_password FROM admin_users WHERE username = ?", (req.username,))
+        cursor.execute("SELECT hashed_password, must_change_password, token_version FROM admin_users WHERE username = ?", (req.username,))
         row = cursor.fetchone()
 
         valid, new_hash = pwd_context.verify_and_update(req.password, row[0] if row else DUMMY_HASH)
         if not row or not valid:
             _record_login_failure(keys, now)
+            audit("login_failed", username=req.username, ip=keys[0][0][1])
             raise HTTPException(status_code=401, detail="Incorrect username or password")
         _clear_login_failures(keys)
+        audit("login", username=req.username, ip=keys[0][0][1])
 
         must_change = bool(row[1]) or req.password in KNOWN_DEFAULT_PASSWORDS
         if new_hash or must_change != bool(row[1]):
@@ -518,7 +537,9 @@ def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
             conn.commit()
 
         expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-        to_encode = {"sub": req.username, "exp": expire, "pwc": must_change}
+        # "tv" ties the token to the account's token_version: raising it (password change, sign out)
+        # makes every earlier token for this account stop working at once.
+        to_encode = {"sub": req.username, "exp": expire, "pwc": must_change, "tv": row[2]}
         encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
         return {"access_token": encoded_jwt, "token_type": "bearer", "must_change_password": must_change}
@@ -534,6 +555,14 @@ def _decode_admin_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid token.")
     if payload.get("sub") is None:
         raise HTTPException(status_code=401, detail="Invalid token.")
+    # The account must still exist under this name with the same token version
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT token_version FROM admin_users WHERE username = ?", (payload["sub"],)).fetchone()
+    finally:
+        conn.close()
+    if row is None or payload.get("tv") != row[0]:
+        raise HTTPException(status_code=401, detail="Session ended — please log in again.")
     return payload
 
 def get_current_admin(token: str = Depends(oauth2_scheme)):
@@ -563,22 +592,42 @@ def update_admin_credentials(payload: UpdateCredentialsPayload, current_admin: s
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
+        row = cursor.execute("SELECT hashed_password FROM admin_users WHERE username = ?", (current_admin,)).fetchone()
+        # A stolen or forgotten-open session must not be enough to take over the account
+        if not row or not pwd_context.verify(payload.current_password, row[0]):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
         hashed_pw = pwd_context.hash(payload.new_password)
         cursor.execute(
-            "UPDATE admin_users SET username = ?, hashed_password = ?, must_change_password = 0 WHERE username = ?",
+            "UPDATE admin_users SET username = ?, hashed_password = ?, must_change_password = 0, "
+            "token_version = token_version + 1 WHERE username = ?",   # signs out every existing session
             (new_username, hashed_pw, current_admin)
         )
         conn.commit()
+        audit("credentials_changed", username=current_admin, new_username=new_username)
         if os.path.exists(INITIAL_PASSWORD_FILE):
             try: os.remove(INITIAL_PASSWORD_FILE)
             except OSError: pass
         return {"status": "success", "message": "Credentials updated successfully."}
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=400, detail="Username already exists.")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         conn.close()
+
+@app.post("/admin/logout")
+def logout_admin(current_admin: str = Depends(get_admin_for_password_change)):
+    """Ends this account's sessions on the server, not only in this browser."""
+    conn = get_db_connection()
+    try:
+        conn.execute("UPDATE admin_users SET token_version = token_version + 1 WHERE username = ?", (current_admin,))
+        conn.commit()
+    finally:
+        conn.close()
+    audit("logout", username=current_admin)
+    return {"status": "signed_out"}
 
 # --- PDF Ingestion Routes ---
 STAGING_ROOT = "tmp_payloads"
@@ -743,6 +792,7 @@ def _run_pdf_processor(pdf_path: str, book_id: str, status_file: str, job_id: st
             pdf_status["running"] = False
             pdf_status["last_run"] = datetime.utcnow().isoformat()
             pdf_status["message"] = msg
+        audit("upload_finished", title=book_id, published=published, message=msg[:300])
 
 @app.post("/admin/upload-pdf")
 async def upload_pdf_book(
@@ -806,6 +856,7 @@ async def upload_pdf_book(
             pdf_status["running"] = False
             pdf_status["message"] = f"Upload failed before processing: {e}"
         raise HTTPException(status_code=500, detail=f"Could not save the uploaded file: {e}")
+    audit("upload_started", username=admin, title=book_id)
     return JSONResponse(status_code=202, content={"status": "accepted", "message": f"PDF upload started."})
 
 @app.post("/admin/upload-pdf/cancel")
@@ -1083,6 +1134,7 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
             message += f" Not found: {', '.join(not_found)}."
         if image_errors:
             message += f" {image_errors} image folder(s) could not be removed."
+        audit("books_deleted", username=admin, titles=deleted, not_found=not_found)
         return {"status": "success", "message": message}
     except HTTPException:
         raise
@@ -1379,6 +1431,7 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
                 if cursor.rowcount != 1:  # another admin decided it a moment ago
                     raise HTTPException(status_code=409, detail="This suggestion was already decided.")
                 conn.commit()
+                audit("suggestion_rejected", username=admin, edit_id=payload.edit_id, title=book_id, page=page_number)
                 return {"status": "rejected"}, None
 
             # approve
@@ -1403,6 +1456,7 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
                            (book_id, page_number))
             superseded = cursor.rowcount
             conn.commit()
+            audit("suggestion_approved", username=admin, edit_id=payload.edit_id, title=book_id, page=page_number, superseded=superseded)
             return {"status": "approved", "superseded": superseded}, (book_id, page_number)
         except Exception:
             conn.rollback()
