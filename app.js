@@ -995,6 +995,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const file = pdfFileInput.files[0];
     if (!bookId || !file) { window.showCustomAlert("Please enter a Book Title/ID and select a PDF file."); return; }
     if (!file.name.toLowerCase().endsWith('.pdf')) { window.showCustomAlert("Selected file must be a PDF."); return; }
+    // Same limit as the server (MAX_UPLOAD_MB, 500 by default): say so before sending, because the
+    // server cuts an oversized upload off early and the browser would only show a network error.
+    const MAX_UPLOAD_MB = 500;
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { window.showCustomAlert(`This PDF is larger than the ${MAX_UPLOAD_MB} MB limit.`); return; }
     const token = sessionStorage.getItem('adminToken');
     if (!token) { window.showCustomAlert("Admin session expired. Please log in again."); return; }
     

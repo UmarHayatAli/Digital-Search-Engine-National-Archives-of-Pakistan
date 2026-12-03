@@ -33,7 +33,8 @@ def update_progress(status_file, step_msg, progress_pct):
 
 def preprocess_image(image_path):
     """Applies grayscale conversion, CLAHE contrast enhancement, and denoising."""
-    img = cv2.imread(image_path)
+    # Read the bytes ourselves: cv2.imread cannot open paths with Urdu letters on Windows
+    img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return image_path
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -47,6 +48,13 @@ def rip_pdf_to_images(pdf_path, output_dir, status_file):
     os.makedirs(output_dir, exist_ok=True)
     doc = fitz.open(pdf_path)
     total_pages = len(doc)
+    max_pages = int(os.environ.get("MAX_PDF_PAGES", "3000"))   # change with MAX_PDF_PAGES
+    if total_pages > max_pages:
+        doc.close()
+        raise SystemExit(f"[PDF Processor] The PDF has {total_pages} pages; the limit is {max_pages}.")
+    if total_pages == 0:
+        doc.close()
+        raise SystemExit("[PDF Processor] The PDF has no pages.")
     print(f"[PDF Processor] Total pages to rip: {total_pages}")
     
     saved_images = []

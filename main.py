@@ -249,14 +249,26 @@ def migrate_corrected_pages():
 
 # --- Database Helper ---
 def get_db_connection(db_path='archives.db'):
-    conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    return conn
+    """Open the database. WAL mode is set once at startup (init_admin_db) and is stored in the file,
+    so it is not switched on again per connection: doing that on every request occasionally failed
+    with "disk I/O error" right after a cancelled upload's processor was killed mid-write.
+    A momentary error while SQLite recovers is retried briefly instead of failing the request."""
+    for attempt in range(4):
+        conn = sqlite3.connect(db_path, timeout=15, check_same_thread=False)
+        try:
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+            return conn
+        except sqlite3.OperationalError:
+            conn.close()
+            if attempt == 3:
+                raise
+            time.sleep(0.25 * (attempt + 1))
 
 def init_admin_db():
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")  # once; it stays set in the database file
         
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS admin_users (
@@ -327,23 +339,37 @@ def init_admin_db():
 # WEBSOCKET MANAGER (Global Real-Time Updates)
 # ==========================================
 class ConnectionManager:
+    MAX_TOTAL = 300        # live-update connections in all
+    MAX_PER_ADDRESS = 5    # a few tabs per visitor is plenty
+
     def __init__(self):
         self.active_connections: list[WebSocket] = []
+        self.addresses: dict = {}
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket) -> bool:
+        ip = websocket.client.host if websocket.client else "unknown"
+        same_address = sum(1 for a in self.addresses.values() if a == ip)
+        if len(self.active_connections) >= self.MAX_TOTAL or same_address >= self.MAX_PER_ADDRESS:
+            await websocket.close(code=1013)  # "try again later"
+            return False
         await websocket.accept()
         self.active_connections.append(websocket)
+        self.addresses[id(websocket)] = ip
+        return True
 
     def disconnect(self, websocket: WebSocket):
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
+        self.addresses.pop(id(websocket), None)
 
     async def broadcast(self, message: dict):
-        for connection in self.active_connections:
+        async def send(connection):
             try:
-                await connection.send_json(message)
+                # A slow or dead connection must not hold up everyone else
+                await asyncio.wait_for(connection.send_json(message), timeout=3)
             except Exception:
-                pass # Ignore broken pipes from disconnected users
+                self.disconnect(connection)  # broken or stuck: forget it
+        await asyncio.gather(*(send(c) for c in list(self.active_connections)))
 
 manager = ConnectionManager()
 
@@ -446,7 +472,9 @@ def get_web_copy(original: str):
         if os.path.exists(target) and os.path.getmtime(target) >= os.path.getmtime(original):
             return target
         import cv2  # already installed for the OCR processor; imported here so the server starts without it
-        img = cv2.imread(original)
+        import numpy as np
+        # Read the bytes ourselves: cv2.imread cannot open paths with Urdu letters on Windows
+        img = cv2.imdecode(np.fromfile(original, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             return None
         h, w = img.shape[:2]
@@ -500,11 +528,16 @@ def serve_image(file_path: str, full: int = 0):
 # --- WebSocket Endpoint ---
 @app.websocket("/ws/updates")
 async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+    if not await manager.connect(websocket):
+        return
     try:
         while True:
             await websocket.receive_text() # Keeps the connection open
-    except WebSocketDisconnect:
+    except Exception:
+        # Any end (normal close, a binary frame, a network error) removes the connection;
+        # before, only a normal close did, so broken ones piled up.
+        pass
+    finally:
         manager.disconnect(websocket)
 
 # --- Admin Auth Routes ---
@@ -631,6 +664,7 @@ def logout_admin(current_admin: str = Depends(get_admin_for_password_change)):
 
 # --- PDF Ingestion Routes ---
 STAGING_ROOT = "tmp_payloads"
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "500")) * 1024 * 1024   # change with MAX_UPLOAD_MB
 
 def staging_dir_for(job_id: str) -> str:
     return os.path.join(STAGING_ROOT, f"staging_{job_id}")
@@ -841,20 +875,31 @@ async def upload_pdf_book(
         with open(status_file, 'w', encoding='utf-8') as f:
             json.dump({"step": "Uploading file...", "progress": 0}, f)
 
-        # Written in 1 MB pieces so a large PDF is never held in memory all at once
+        # Written in 1 MB pieces so a large PDF is never held in memory all at once;
+        # the size limit is checked while receiving, so an oversized file is never stored whole.
+        size = 0
         with open(temp_pdf_path, "wb") as buffer:
             while chunk := await file.read(1024 * 1024):
+                if size == 0 and not chunk.startswith(b"%PDF-"):
+                    raise HTTPException(status_code=400, detail="That file is not a PDF.")
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail=f"The PDF is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
                 buffer.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
         threading.Thread(target=_run_pdf_processor, args=(temp_pdf_path, book_id, status_file, job_id), daemon=True).start()
     except Exception as e:
-        # Without this, any error here (disk full, folder locked) left "running" set until a restart
+        # Without this, any error here (disk full, folder locked, refused file) left "running" set until a restart
         for tmp_file in (temp_pdf_path, status_file):
             try: os.remove(tmp_file)
             except OSError: pass
         with pdf_lock:
             pdf_status["running"] = False
-            pdf_status["message"] = f"Upload failed before processing: {e}"
+            pdf_status["message"] = f"Upload failed before processing: {e.detail if isinstance(e, HTTPException) else e}"
+        if isinstance(e, HTTPException):
+            raise
         raise HTTPException(status_code=500, detail=f"Could not save the uploaded file: {e}")
     audit("upload_started", username=admin, title=book_id)
     return JSONResponse(status_code=202, content={"status": "accepted", "message": f"PDF upload started."})
@@ -1143,12 +1188,41 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
     finally:
         conn.close()
 
-# --- Global Rate Limiter ---
-reader_rate_limiter = collections.defaultdict(collections.deque)
-reader_rate_limiter_lock = threading.Lock()
+# --- Rate limits per visitor address ---
+# uvicorn takes the real visitor address from the ngrok agent's X-Forwarded-For header
+# (it trusts 127.0.0.1 by default), so limits apply per visitor, not to ngrok as a whole.
+class RateLimiter:
+    def __init__(self, limit: int, window_seconds: int):
+        self.limit, self.window = limit, window_seconds
+        self.hits = collections.defaultdict(collections.deque)
+        self.lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.time()
+        with self.lock:
+            if len(self.hits) > 50000:  # never let memory grow without bound
+                self.hits.clear()
+            q = self.hits[key]
+            while q and now - q[0] > self.window:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            return True
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+page_text_limiter = RateLimiter(180, 60)      # the reader also prefetches neighbouring pages
+search_limiter = RateLimiter(30, 60)
+suggestion_limiter = RateLimiter(10, 600)
+MAX_PENDING_SUGGESTIONS = 1000
 
 @app.get("/search")
-def search_archives(query: str = "", book_id: str = "all", page: str = ""):
+def search_archives(request: Request, query: str = "", book_id: str = "all", page: str = ""):
+    if not search_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"error": "Too many searches. Please wait a minute and try again."})
+    query, book_id, page = query[:300], book_id[:300], page[:20]  # nobody needs a longer query
     # Punctuation becomes a space (not deleted), so "1947-48" searches "1947 48" as the index stores it
     clean_query = " ".join(re.sub(r'[*^"()\-:{}\[\]+]+', ' ', query).split())
     clean_book = book_id.strip()
@@ -1297,18 +1371,9 @@ def get_book_page_count(book_id: str, response: Response):
 
 @app.get("/api/page/{book_id}/{page_num}")
 async def get_digital_page(request: Request, response: Response, book_id: str, page_num: str):
-    ip = request.client.host
-    current_time = time.time()
-    
-    with reader_rate_limiter_lock:
-        while reader_rate_limiter[ip] and current_time - reader_rate_limiter[ip][0] > 60:
-            reader_rate_limiter[ip].popleft()
-        if not reader_rate_limiter[ip]:
-            del reader_rate_limiter[ip]
-        if ip in reader_rate_limiter and len(reader_rate_limiter[ip]) >= 60:
-            return JSONResponse(status_code=429, content={"error": "Rate limit exceeded. Try again later."})
-        reader_rate_limiter[ip].append(current_time)
-        
+    if not page_text_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"error": "Rate limit exceeded. Try again later."})
+
     page_clean = page_num.lower().replace('page_', '').replace('.jpg', '')
     try:
         page_int = int(page_clean)
@@ -1320,8 +1385,7 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
     response.headers["Cache-Control"] = "no-store"
     
     def blocking_db_func():
-        conn = sqlite3.connect('archives.db', timeout=15, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn = get_db_connection()
         try:
             cursor = conn.cursor()
             rows = page_rows(cursor, book_id, page_int)  # uses the full-text index, see page_rows()
@@ -1356,7 +1420,10 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
 # MAKER-CHECKER MODERATION ENDPOINTS
 # ==========================================
 @app.post("/api/edits/suggest")
-async def submit_edit_suggestion(payload: EditSuggestionPayload):
+async def submit_edit_suggestion(payload: EditSuggestionPayload, request: Request):
+    # Anyone can suggest, so limit how fast one visitor can fill the review queue
+    if not suggestion_limiter.allow(client_ip(request)):
+        raise HTTPException(status_code=429, detail="You have sent many corrections in a short time. Please wait a few minutes.")
     page_number = payload.page_number.strip()
     if not page_number.isdigit() or int(page_number) < 1:
         raise HTTPException(status_code=400, detail="Page number must be a whole number from 1.")
@@ -1372,6 +1439,9 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload):
             # Only pages that exist can be corrected; otherwise approving would create a fake book
             if not page_exists(cursor, payload.book_id, page_number):
                 raise HTTPException(status_code=404, detail="That book page does not exist.")
+            # Many visitors together still cannot grow the queue without limit
+            if cursor.execute("SELECT COUNT(*) FROM pending_edits WHERE status = 'pending'").fetchone()[0] >= MAX_PENDING_SUGGESTIONS:
+                raise HTTPException(status_code=503, detail="The review queue is full. Please try again later.")
             cursor.execute(
                 "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
                 (payload.book_id, page_number, clean_text)
@@ -1480,6 +1550,18 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
             "page_number": approved_page[1]
         })
     return result
+# Refuse an oversized upload from its announced size, before the server stores any of it
+@app.middleware("http")
+async def refuse_oversized_uploads(request: Request, call_next):
+    if request.url.path == "/admin/upload-pdf" and request.method == "POST":
+        try:
+            announced = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            announced = 0
+        if announced > MAX_UPLOAD_BYTES + 1024 * 1024:  # room for the form fields around the file
+            return JSONResponse(status_code=413, content={"detail": f"The PDF is larger than the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."})
+    return await call_next(request)
+
 # --- PRODUCTION CACHE CONTROL ROUTE ---
 # --- SECURE FRONTEND ROUTES ---
 @app.get("/")
