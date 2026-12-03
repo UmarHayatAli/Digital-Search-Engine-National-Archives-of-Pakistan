@@ -164,14 +164,36 @@ app.add_middleware(
 os.makedirs('Archive_Images', exist_ok=True)
 os.makedirs('logs', exist_ok=True)
 
+ARCHIVE_DIR = os.path.realpath('Archive_Images')
+ALLOWED_IMAGE_TYPES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
+
+def resolve_archive_file(file_path: str):
+    """Return the real path of an image inside Archive_Images, or None.
+
+    Rejects '..', absolute paths, other drives, symlinks that point outside,
+    folders and non-image files, so no other file on the server can be read.
+    """
+    if not file_path or '\x00' in file_path:
+        return None
+    target = os.path.realpath(os.path.join(ARCHIVE_DIR, file_path))
+    try:
+        inside = os.path.commonpath([os.path.normcase(ARCHIVE_DIR), os.path.normcase(target)]) == os.path.normcase(ARCHIVE_DIR)
+    except ValueError:  # different drive on Windows
+        return None
+    if not inside or target == ARCHIVE_DIR or not os.path.isfile(target):
+        return None
+    if os.path.splitext(target)[1].lower() not in ALLOWED_IMAGE_TYPES:
+        return None
+    return target
+
 @app.get("/images/{file_path:path}")
 async def serve_image(file_path: str):
-    target_path = os.path.join("Archive_Images", file_path)
-    if not os.path.exists(target_path):
+    target_path = resolve_archive_file(file_path)
+    if target_path is None:
         raise HTTPException(status_code=404, detail="Image not found")
-    
+
     # Returning it as a FileResponse forces FastAPI to attach all your CORS headers!
-    return FileResponse(target_path)
+    return FileResponse(target_path, media_type=ALLOWED_IMAGE_TYPES[os.path.splitext(target_path)[1].lower()])
 
 # --- WebSocket Endpoint ---
 @app.websocket("/ws/updates")
