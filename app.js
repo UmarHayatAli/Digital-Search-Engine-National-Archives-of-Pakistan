@@ -712,11 +712,26 @@ document.addEventListener('DOMContentLoaded', () => {
         pdfStatusInterval = null;
     }
     sessionStorage.removeItem('adminToken');
+    sessionStorage.removeItem('mustChangePassword');
     sessionStorage.setItem('adminOpen', 'false');
     adminPanel.classList.remove('open');
   });
   
   openAdminBtn.addEventListener('click', openAdminPanel);
+
+  // Logged in with a default or generated password: only the password change is allowed until it is done
+  function promptPasswordChange() {
+      sessionStorage.setItem('mustChangePassword', 'true');
+      adminPanel.classList.remove('open');
+      adminCredsModal.classList.add('open');
+      newAdminUsername.value = '';
+      newAdminPassword.value = '';
+      adminCredsMessage.textContent = 'For security, set a new password (at least 10 characters) before using the admin portal.';
+      adminCredsMessage.style.color = 'var(--gold-2)';
+      adminCredsMessage.style.display = 'block';
+      newAdminUsername.focus();
+  }
+
   btnChangeCreds.addEventListener('click', () => {
       adminCredsModal.classList.add('open');
       newAdminUsername.value = '';
@@ -729,6 +744,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const newPassword = newAdminPassword.value;
       if (!newUsername || !newPassword) {
           adminCredsMessage.textContent = "Both fields are required.";
+          adminCredsMessage.style.color = "#ff6b6b";
+          adminCredsMessage.style.display = 'block';
+          return;
+      }
+      if (newPassword.length < 10) {
+          adminCredsMessage.textContent = "Password must be at least 10 characters.";
           adminCredsMessage.style.color = "#ff6b6b";
           adminCredsMessage.style.display = 'block';
           return;
@@ -751,6 +772,7 @@ document.addEventListener('DOMContentLoaded', () => {
               adminCredsMessage.textContent = "Credentials updated! Please log in again.";
               adminCredsMessage.style.color = "#5fdd9d";
               adminCredsMessage.style.display = 'block';
+              sessionStorage.removeItem('mustChangePassword');
               setTimeout(() => {
                   adminCredsModal.classList.remove('open');
                   sessionStorage.removeItem('adminToken');
@@ -940,6 +962,10 @@ document.addEventListener('DOMContentLoaded', () => {
   
   function openAdminPanel() {
     const token = sessionStorage.getItem('adminToken');
+    if (token && sessionStorage.getItem('mustChangePassword') === 'true') {
+        promptPasswordChange();
+        return;
+    }
     if (token) {
         sessionStorage.setItem('adminOpen', 'true');
         
@@ -986,6 +1012,11 @@ document.addEventListener('DOMContentLoaded', () => {
       sessionStorage.setItem('adminToken', data.access_token);
       adminLoginModal.classList.remove('open');
       adminUsername.value = ''; adminPassword.value = '';
+      if (data.must_change_password) {
+          promptPasswordChange();
+          return;
+      }
+      sessionStorage.removeItem('mustChangePassword');
       adminPanel.classList.add('open');
       loadPendingEdits();
       loadAdminBooks();
@@ -999,6 +1030,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   function handleSessionExpired() {
     sessionStorage.removeItem('adminToken');
+    sessionStorage.removeItem('mustChangePassword');
     adminPanel.classList.remove('open');
     adminLoginModal.classList.add('open');
     adminLoginError.textContent = 'Security session expired. Please log in again.';

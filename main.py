@@ -123,9 +123,49 @@ pdf_status = {"running": False, "last_run": None, "message": "Never run"}
 import secrets
 SECRET_KEY = os.environ.get("JWT_SECRET_KEY", secrets.token_hex(32))
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 120 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=4)
+ACCESS_TOKEN_EXPIRE_MINUTES = 120
+# 12 rounds; older 4-round hashes still verify and are re-hashed at the next successful login.
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12, bcrypt__min_rounds=12)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="admin/login")
+
+KNOWN_DEFAULT_PASSWORDS = {"admin123"}       # anyone logging in with these must set a new password first
+INITIAL_PASSWORD_FILE = os.path.join("logs", "initial_admin_password.txt")
+DUMMY_HASH = pwd_context.hash(secrets.token_hex(16))  # keeps unknown usernames as slow as wrong passwords
+
+# --- Login throttling (in memory) ---
+LOGIN_LOCK_SECONDS = 15 * 60
+LOGIN_LIMIT_PER_CLIENT = 5     # wrong passwords for one username from one address
+LOGIN_LIMIT_PER_USERNAME = 20  # wrong passwords for one username from all addresses
+login_failures = {}            # key -> {"count": int, "first": float, "locked_until": float}
+login_failures_lock = threading.Lock()
+
+def _login_keys(ip: str, username: str):
+    name = (username or "").strip().lower()
+    return [(("client", ip, name), LOGIN_LIMIT_PER_CLIENT), (("user", name), LOGIN_LIMIT_PER_USERNAME)]
+
+def _login_seconds_locked(keys, now):
+    with login_failures_lock:
+        return max([int(login_failures[k]["locked_until"] - now) for k, _ in keys
+                    if k in login_failures and login_failures[k]["locked_until"] > now] or [0])
+
+def _record_login_failure(keys, now):
+    with login_failures_lock:
+        if len(login_failures) > 10000:  # drop stale entries so memory cannot grow without limit
+            for k in [k for k, v in login_failures.items() if v["locked_until"] < now and now - v["first"] > LOGIN_LOCK_SECONDS]:
+                del login_failures[k]
+        for key, limit in keys:
+            rec = login_failures.get(key)
+            if rec is None or (now - rec["first"] > LOGIN_LOCK_SECONDS and rec["locked_until"] < now):
+                rec = login_failures[key] = {"count": 0, "first": now, "locked_until": 0}
+            rec["count"] += 1
+            if rec["count"] >= limit:
+                rec["locked_until"] = now + LOGIN_LOCK_SECONDS
+                rec["count"], rec["first"] = 0, now
+
+def _clear_login_failures(keys):
+    with login_failures_lock:
+        for key, _ in keys:
+            login_failures.pop(key, None)
 
 def sanitize_book_id(filename: str) -> str:
     # Allow letters, numbers, dashes, underscores, AND spaces.
@@ -160,11 +200,27 @@ def init_admin_db():
             )
         ''')
         
+        # Existing databases get the new column; current admins are not forced to change anything
+        columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
+        if "must_change_password" not in columns:
+            cursor.execute("ALTER TABLE admin_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+
         cursor.execute("SELECT COUNT(*) FROM admin_users")
         if cursor.fetchone()[0] == 0:
-            hashed_pw = pwd_context.hash("admin123")
-            cursor.execute("INSERT INTO admin_users (username, hashed_password) VALUES (?, ?)", ("admin", hashed_pw))
-            
+            # No built-in password. Use ADMIN_INITIAL_PASSWORD if the operator set one,
+            # otherwise generate a random one, show it once, and force a change at first login.
+            initial = os.environ.get("ADMIN_INITIAL_PASSWORD")
+            must_change = 0
+            if not initial:
+                initial, must_change = secrets.token_urlsafe(12), 1
+                os.makedirs("logs", exist_ok=True)
+                with open(INITIAL_PASSWORD_FILE, "w", encoding="utf-8") as f:
+                    f.write(f"username: admin\npassword: {initial}\n(You must change it at first login. This file is deleted then.)\n")
+                print(f"\n*** First admin created. Username: admin  Password: {initial}\n"
+                      f"*** Also saved in {INITIAL_PASSWORD_FILE}. You must change it at first login.\n")
+            cursor.execute("INSERT INTO admin_users (username, hashed_password, must_change_password) VALUES (?, ?, ?)",
+                           ("admin", pwd_context.hash(initial), must_change))
+
         conn.commit()
     finally:
         conn.close()
@@ -260,47 +316,86 @@ async def websocket_endpoint(websocket: WebSocket):
 
 # --- Admin Auth Routes ---
 @app.post("/admin/login")
-def login_admin(req: OAuth2PasswordRequestForm = Depends()):
+def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
+    now = time.time()
+    keys = _login_keys(request.client.host if request.client else "unknown", req.username)
+    wait = _login_seconds_locked(keys, now)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait // 60 + 1} minutes.")
+
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT hashed_password FROM admin_users WHERE username = ?", (req.username,))
+        cursor.execute("SELECT hashed_password, must_change_password FROM admin_users WHERE username = ?", (req.username,))
         row = cursor.fetchone()
-        
-        if not row or not pwd_context.verify(req.password, row[0]):
+
+        valid, new_hash = pwd_context.verify_and_update(req.password, row[0] if row else DUMMY_HASH)
+        if not row or not valid:
+            _record_login_failure(keys, now)
             raise HTTPException(status_code=401, detail="Incorrect username or password")
-        
+        _clear_login_failures(keys)
+
+        must_change = bool(row[1]) or req.password in KNOWN_DEFAULT_PASSWORDS
+        if new_hash or must_change != bool(row[1]):
+            cursor.execute("UPDATE admin_users SET hashed_password = ?, must_change_password = ? WHERE username = ?",
+                           (new_hash or row[0], int(must_change), req.username))
+            conn.commit()
+
         expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-        to_encode = {"sub": req.username, "exp": expire}
+        to_encode = {"sub": req.username, "exp": expire, "pwc": must_change}
         encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-        
-        return {"access_token": encoded_jwt, "token_type": "bearer"}
+
+        return {"access_token": encoded_jwt, "token_type": "bearer", "must_change_password": must_change}
     finally:
         conn.close()
 
-def get_current_admin(token: str = Depends(oauth2_scheme)):
+def _decode_admin_token(token: str) -> dict:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"leeway": 60})
-        username: str = payload.get("sub")
-        if username is None:
-            raise HTTPException(status_code=401, detail="Invalid token.")
-        return username
     except ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired — please log in again.")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token.")
+    if payload.get("sub") is None:
+        raise HTTPException(status_code=401, detail="Invalid token.")
+    return payload
+
+def get_current_admin(token: str = Depends(oauth2_scheme)):
+    payload = _decode_admin_token(token)
+    if payload.get("pwc"):
+        raise HTTPException(status_code=403, detail="Password change required before using the admin portal.")
+    return payload["sub"]
+
+def get_admin_for_password_change(token: str = Depends(oauth2_scheme)):
+    """Like get_current_admin, but also accepts a token that may only be used to change the password."""
+    return _decode_admin_token(token)["sub"]
+
+def validate_new_credentials(username: str, password: str):
+    if not username or len(username) > 64:
+        raise HTTPException(status_code=400, detail="Username must be 1 to 64 characters.")
+    if len(password) < 10:
+        raise HTTPException(status_code=400, detail="Password must be at least 10 characters.")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Password is too long (72 bytes at most).")
+    if password in KNOWN_DEFAULT_PASSWORDS or password.lower() == username.lower():
+        raise HTTPException(status_code=400, detail="Choose a password that is not the default or the username.")
 
 @app.post("/admin/credentials/update")
-def update_admin_credentials(payload: UpdateCredentialsPayload, current_admin: str = Depends(get_current_admin)):
+def update_admin_credentials(payload: UpdateCredentialsPayload, current_admin: str = Depends(get_admin_for_password_change)):
+    new_username = payload.new_username.strip()
+    validate_new_credentials(new_username, payload.new_password)
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
         hashed_pw = pwd_context.hash(payload.new_password)
         cursor.execute(
-            "UPDATE admin_users SET username = ?, hashed_password = ? WHERE username = ?",
-            (payload.new_username, hashed_pw, current_admin)
+            "UPDATE admin_users SET username = ?, hashed_password = ?, must_change_password = 0 WHERE username = ?",
+            (new_username, hashed_pw, current_admin)
         )
         conn.commit()
+        if os.path.exists(INITIAL_PASSWORD_FILE):
+            try: os.remove(INITIAL_PASSWORD_FILE)
+            except OSError: pass
         return {"status": "success", "message": "Credentials updated successfully."}
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=400, detail="Username already exists.")
