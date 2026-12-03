@@ -20,7 +20,8 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
 from fastapi.responses import JSONResponse, FileResponse
@@ -78,6 +79,11 @@ def sanitize_page_html(html_text) -> str:
         parser.out.append(f'</{parser.open_tags.pop()}>')
     return ''.join(parser.out)
 
+def visible_text(clean_html: str) -> str:
+    """The readable text of HTML that has already been through sanitize_page_html (tags are simple)."""
+    import html as _html
+    return _html.unescape(re.sub(r"<[^>]*>", " ", clean_html or ""))
+
 # --- Pydantic Models for Downloader ---
 class DownloadBookItem(BaseModel):
     title: str
@@ -96,13 +102,13 @@ class WordCoordinate(BaseModel):
     height: int
 
 class EditSuggestionPayload(BaseModel):
-    book_id: str
-    page_number: str
-    suggested_text: str
+    book_id: str = Field(max_length=150)
+    page_number: str = Field(max_length=6)
+    suggested_text: str = Field(max_length=200_000)  # a page of text is a few KB; this stops huge submissions
 
 class ResolveEditPayload(BaseModel):
     edit_id: int
-    action: str # "approve" or "reject"
+    action: Literal["approve", "reject"]
 
 class UpdateCredentialsPayload(BaseModel):
     new_username: str
@@ -813,7 +819,8 @@ def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
                 "height": int(float(row[5]))
             })
         
-        sorted_page_keys = sorted(pages.keys(), key=lambda x: int(x) if str(x).isdigit() else x)
+        # Numbered pages first in order, then anything odd (from older data) by name, so sorting never fails
+        sorted_page_keys = sorted(pages.keys(), key=lambda x: (0, int(x), "") if str(x).isdigit() else (1, 0, str(x)))
         
         html_content = """
         <html>
@@ -1125,12 +1132,23 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
 # ==========================================
 @app.post("/api/edits/suggest")
 async def submit_edit_suggestion(payload: EditSuggestionPayload):
+    page_number = payload.page_number.strip()
+    if not page_number.isdigit() or int(page_number) < 1:
+        raise HTTPException(status_code=400, detail="Page number must be a whole number from 1.")
+    page_number = str(int(page_number))  # "007" -> "7", the form pages are stored in
+    clean_text = sanitize_page_html(payload.suggested_text)
+    if not visible_text(clean_text).strip():
+        raise HTTPException(status_code=400, detail="The correction is empty.")
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
+        # Only pages that exist can be corrected; otherwise approving would create a fake book
+        if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
+                          (payload.book_id, page_number)).fetchone() is None:
+            raise HTTPException(status_code=404, detail="That book page does not exist.")
         cursor.execute(
             "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
-            (payload.book_id, payload.page_number, sanitize_page_html(payload.suggested_text))
+            (payload.book_id, page_number, clean_text)
         )
         conn.commit()
         
@@ -1140,6 +1158,8 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload):
         })
         
         return {"status": "success", "message": "Edit submitted for review."}
+    except HTTPException:
+        raise
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
     finally:
@@ -1168,35 +1188,51 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
+        row = cursor.execute("SELECT book_id, page_number, proposed_layout_data, status FROM pending_edits WHERE id = ?",
+                             (payload.edit_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Suggestion not found.")
+        book_id, page_number, raw_html, current_status = row
+        if current_status != "pending":
+            raise HTTPException(status_code=409, detail=f"This suggestion was already {current_status}.")
+
         if payload.action == "reject":
-            cursor.execute("UPDATE pending_edits SET status = 'rejected' WHERE id = ?", (payload.edit_id,))
+            cursor.execute("UPDATE pending_edits SET status = 'rejected' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
+            if cursor.rowcount != 1:  # another admin decided it a moment ago
+                raise HTTPException(status_code=409, detail="This suggestion was already decided.")
             conn.commit()
             return {"status": "rejected"}
-            
-        elif payload.action == "approve":
-            cursor.execute("SELECT book_id, page_number, proposed_layout_data FROM pending_edits WHERE id = ?", (payload.edit_id,))
-            row = cursor.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="Edit not found")
-                
-            book_id, page_number, html_text = row[0], row[1], sanitize_page_html(row[2])
-            
-            cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
-            cursor.execute(
-                "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
-                (book_id, page_number, html_text)
-            )
-            cursor.execute("UPDATE pending_edits SET status = 'approved' WHERE id = ?", (payload.edit_id,))
-            conn.commit()
-            
-            # BROADCAST TO ALL GLOBAL USERS IN REAL-TIME
-            await manager.broadcast({
-                "event": "EDIT_APPROVED",
-                "book_id": book_id,
-                "page_number": page_number
-            })
-            
-            return {"status": "approved"}
+
+        # approve
+        if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
+                          (book_id, page_number)).fetchone() is None:
+            raise HTTPException(status_code=409, detail="That page no longer exists (the book was deleted or replaced). Reject this suggestion instead.")
+        cursor.execute("UPDATE pending_edits SET status = 'approved' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
+        if cursor.rowcount != 1:
+            raise HTTPException(status_code=409, detail="This suggestion was already decided.")
+        cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
+        cursor.execute(
+            "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
+            (book_id, page_number, sanitize_page_html(raw_html))
+        )
+        # Other pending suggestions for this page were written against the old text. Approving one of
+        # them later would silently undo this approval, so they are retired from the queue.
+        cursor.execute("UPDATE pending_edits SET status = 'superseded' WHERE book_id = ? AND page_number = ? AND status = 'pending'",
+                       (book_id, page_number))
+        superseded = cursor.rowcount
+        conn.commit()
+
+        # BROADCAST TO ALL GLOBAL USERS IN REAL-TIME
+        await manager.broadcast({
+            "event": "EDIT_APPROVED",
+            "book_id": book_id,
+            "page_number": page_number
+        })
+
+        return {"status": "approved", "superseded": superseded}
+    except HTTPException:
+        conn.rollback()
+        raise
     except Exception as e:
         conn.rollback()
         return JSONResponse(status_code=500, content={"error": str(e)})

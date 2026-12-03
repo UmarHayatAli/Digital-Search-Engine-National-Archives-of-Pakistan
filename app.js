@@ -628,7 +628,11 @@ document.addEventListener('DOMContentLoaded', () => {
         if(res.ok) {
             window.showCustomAlert('Thank you! Your correction has been submitted for admin review.');
             exitEditMode();
-        } else window.showCustomAlert('Failed to submit edit.');
+        } else {
+            const data = await res.json().catch(() => ({}));
+            const reason = typeof data.detail === 'string' ? data.detail : '';
+            window.showCustomAlert(reason ? `Could not submit the correction: ${reason}` : 'Failed to submit edit.');
+        }
     } catch (err) {
         window.showCustomAlert('Network error. Failed to connect to server.');
     } finally {
@@ -1199,8 +1203,15 @@ document.addEventListener('DOMContentLoaded', () => {
               loadPendingEdits();
               // FIX: Refresh catalog in case the approval created a new database entry!
               if (action === 'approve') loadAdminBooks();
+              const result = await res.json().catch(() => ({}));
+              if (result.superseded) {
+                  window.showCustomAlert(`Approved. ${result.superseded} older suggestion(s) for the same page were retired, because they were written against the previous text.`);
+              }
           } else {
-              window.showCustomAlert('Error resolving edit.');
+              if (res.status === 401) return handleSessionExpired();
+              const data = await res.json().catch(() => ({}));
+              window.showCustomAlert(data.detail || data.error || 'Error resolving edit.');
+              if (res.status === 409 || res.status === 404) loadPendingEdits(); // already decided elsewhere: refresh the queue
           }
       } catch(err) {
           window.showCustomAlert('Network error during resolution.');
