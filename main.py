@@ -25,6 +25,7 @@ from typing import Literal
 from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
 from fastapi.responses import JSONResponse, FileResponse
+from fastapi.concurrency import run_in_threadpool
 from html import escape as html_escape
 from html.parser import HTMLParser
 
@@ -624,16 +625,21 @@ async def upload_pdf_book(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     # On Windows "Report" and "report" would share one image folder, so refuse a title that differs only by case
-    conn = get_db_connection()
-    try:
-        for (existing,) in conn.execute("SELECT DISTINCT book_id FROM archives"):
-            try:
-                if existing != book_id and os.path.normcase(book_image_dir(existing)) == os.path.normcase(new_dir):
-                    raise HTTPException(status_code=409, detail=f"A book named '{existing}' already uses this folder. Use the same spelling or a different title.")
-            except ValueError:
-                continue
-    finally:
-        conn.close()
+    def folder_conflict():
+        conn = get_db_connection()
+        try:
+            for (existing,) in conn.execute("SELECT DISTINCT book_id FROM archives"):
+                try:
+                    if existing != book_id and os.path.normcase(book_image_dir(existing)) == os.path.normcase(new_dir):
+                        return existing
+                except ValueError:
+                    continue
+            return None
+        finally:
+            conn.close()
+    existing = await run_in_threadpool(folder_conflict)  # worker thread: never block the event loop on the database
+    if existing:
+        raise HTTPException(status_code=409, detail=f"A book named '{existing}' already uses this folder. Use the same spelling or a different title.")
 
     with pdf_lock:
         if pdf_status.get("running"):
@@ -1139,31 +1145,36 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload):
     clean_text = sanitize_page_html(payload.suggested_text)
     if not visible_text(clean_text).strip():
         raise HTTPException(status_code=400, detail="The correction is empty.")
-    conn = get_db_connection()
+
+    def store():
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            # Only pages that exist can be corrected; otherwise approving would create a fake book
+            if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
+                              (payload.book_id, page_number)).fetchone() is None:
+                raise HTTPException(status_code=404, detail="That book page does not exist.")
+            cursor.execute(
+                "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
+                (payload.book_id, page_number, clean_text)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     try:
-        cursor = conn.cursor()
-        # Only pages that exist can be corrected; otherwise approving would create a fake book
-        if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
-                          (payload.book_id, page_number)).fetchone() is None:
-            raise HTTPException(status_code=404, detail="That book page does not exist.")
-        cursor.execute(
-            "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
-            (payload.book_id, page_number, clean_text)
-        )
-        conn.commit()
-        
-        # NEW: Broadcast to all connected Admins that a new edit is in the queue!
-        await manager.broadcast({
-            "event": "NEW_EDIT_SUGGESTED"
-        })
-        
-        return {"status": "success", "message": "Edit submitted for review."}
+        # In a worker thread: a busy database (up to 15 s) must not freeze every other request
+        await run_in_threadpool(store)
     except HTTPException:
         raise
     except Exception as e:
         return JSONResponse(status_code=500, content={"error": str(e)})
-    finally:
-        conn.close()
+
+    # NEW: Broadcast to all connected Admins that a new edit is in the queue!
+    await manager.broadcast({
+        "event": "NEW_EDIT_SUGGESTED"
+    })
+    return {"status": "success", "message": "Edit submitted for review."}
 
 @app.get("/admin/edits/pending")
 def get_pending_edits(admin: str = Depends(get_current_admin)):
@@ -1185,59 +1196,66 @@ def get_pending_edits(admin: str = Depends(get_current_admin)):
 
 @app.post("/admin/edits/resolve")
 async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_current_admin)):
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
-        row = cursor.execute("SELECT book_id, page_number, proposed_layout_data, status FROM pending_edits WHERE id = ?",
-                             (payload.edit_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Suggestion not found.")
-        book_id, page_number, raw_html, current_status = row
-        if current_status != "pending":
-            raise HTTPException(status_code=409, detail=f"This suggestion was already {current_status}.")
+    def decide():
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            row = cursor.execute("SELECT book_id, page_number, proposed_layout_data, status FROM pending_edits WHERE id = ?",
+                                 (payload.edit_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Suggestion not found.")
+            book_id, page_number, raw_html, current_status = row
+            if current_status != "pending":
+                raise HTTPException(status_code=409, detail=f"This suggestion was already {current_status}.")
 
-        if payload.action == "reject":
-            cursor.execute("UPDATE pending_edits SET status = 'rejected' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
-            if cursor.rowcount != 1:  # another admin decided it a moment ago
+            if payload.action == "reject":
+                cursor.execute("UPDATE pending_edits SET status = 'rejected' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
+                if cursor.rowcount != 1:  # another admin decided it a moment ago
+                    raise HTTPException(status_code=409, detail="This suggestion was already decided.")
+                conn.commit()
+                return {"status": "rejected"}, None
+
+            # approve
+            if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
+                              (book_id, page_number)).fetchone() is None:
+                raise HTTPException(status_code=409, detail="That page no longer exists (the book was deleted or replaced). Reject this suggestion instead.")
+            cursor.execute("UPDATE pending_edits SET status = 'approved' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
+            if cursor.rowcount != 1:
                 raise HTTPException(status_code=409, detail="This suggestion was already decided.")
+            cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
+            cursor.execute(
+                "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
+                (book_id, page_number, sanitize_page_html(raw_html))
+            )
+            # Other pending suggestions for this page were written against the old text. Approving one of
+            # them later would silently undo this approval, so they are retired from the queue.
+            cursor.execute("UPDATE pending_edits SET status = 'superseded' WHERE book_id = ? AND page_number = ? AND status = 'pending'",
+                           (book_id, page_number))
+            superseded = cursor.rowcount
             conn.commit()
-            return {"status": "rejected"}
+            return {"status": "approved", "superseded": superseded}, (book_id, page_number)
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
-        # approve
-        if cursor.execute("SELECT 1 FROM archives WHERE book_id = ? AND page_number = ? LIMIT 1",
-                          (book_id, page_number)).fetchone() is None:
-            raise HTTPException(status_code=409, detail="That page no longer exists (the book was deleted or replaced). Reject this suggestion instead.")
-        cursor.execute("UPDATE pending_edits SET status = 'approved' WHERE id = ? AND status = 'pending'", (payload.edit_id,))
-        if cursor.rowcount != 1:
-            raise HTTPException(status_code=409, detail="This suggestion was already decided.")
-        cursor.execute("DELETE FROM archives WHERE book_id = ? AND page_number = ?", (book_id, page_number))
-        cursor.execute(
-            "INSERT INTO archives (book_id, page_number, word, left, top, width, height) VALUES (?, ?, ?, 0, 0, 0, 0)",
-            (book_id, page_number, sanitize_page_html(raw_html))
-        )
-        # Other pending suggestions for this page were written against the old text. Approving one of
-        # them later would silently undo this approval, so they are retired from the queue.
-        cursor.execute("UPDATE pending_edits SET status = 'superseded' WHERE book_id = ? AND page_number = ? AND status = 'pending'",
-                       (book_id, page_number))
-        superseded = cursor.rowcount
-        conn.commit()
+    try:
+        # In a worker thread: a busy database (up to 15 s) must not freeze every other request
+        result, approved_page = await run_in_threadpool(decide)
+    except HTTPException:
+        raise
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
 
+    if approved_page:
         # BROADCAST TO ALL GLOBAL USERS IN REAL-TIME
         await manager.broadcast({
             "event": "EDIT_APPROVED",
-            "book_id": book_id,
-            "page_number": page_number
+            "book_id": approved_page[0],
+            "page_number": approved_page[1]
         })
-
-        return {"status": "approved", "superseded": superseded}
-    except HTTPException:
-        conn.rollback()
-        raise
-    except Exception as e:
-        conn.rollback()
-        return JSONResponse(status_code=500, content={"error": str(e)})
-    finally:
-        conn.close()
+    return result
 # --- PRODUCTION CACHE CONTROL ROUTE ---
 # --- SECURE FRONTEND ROUTES ---
 @app.get("/")
