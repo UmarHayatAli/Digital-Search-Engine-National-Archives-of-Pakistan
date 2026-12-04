@@ -1,5 +1,8 @@
-const API_BASE_URL = "https://dispense-footman-imprudent.ngrok-free.dev";
-// const API_BASE_URL = ""; // Only use this if frontend and backend are served from the same machine
+// Where the backend is. The GitHub Pages copy of this page talks to the PC through ngrok.
+// Any other copy (the ngrok address itself, or a test server such as http://localhost:8001)
+// talks to the server that sent it, so a test copy can never reach the live backend by mistake.
+const NGROK_BACKEND_URL = "https://dispense-footman-imprudent.ngrok-free.dev";
+const API_BASE_URL = location.hostname.endsWith("github.io") ? NGROK_BACKEND_URL : "";
 let pageGroups=[], currentIndex=0, currentCoords=[], currentImg=null;
 let currentDigitalData = null;
 let currentSearchQuery = '';
@@ -1590,11 +1593,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // ==========================================
   // WEBSOCKET: GLOBAL REAL-TIME UPDATES
   // ==========================================
-  // This tells the Cloud Frontend exactly where your laptop is
-  // (We will replace the 'api.your-tunnel.com' part in the final step!)
-  // This automatically strips "https://" to create the WebSocket address
-  const BACKEND_URL = API_BASE_URL.replace("https://", ""); 
-  const wsUrl = `wss://${BACKEND_URL}/ws/updates`;
+  // Same server as the API: wss:// through ngrok, or ws:// / wss:// to whichever server sent this page
+  const wsUrl = API_BASE_URL
+      ? API_BASE_URL.replace(/^http/, 'ws') + '/ws/updates'
+      : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/updates`;
   let ws;
 
   function connectWebSocket() {
