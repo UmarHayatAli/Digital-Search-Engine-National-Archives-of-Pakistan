@@ -616,6 +616,67 @@ document.addEventListener('DOMContentLoaded', () => {
     rmError.style.display = 'block';
   }
   
+  // --- SEARCH HIGHLIGHTING (shared by original OCR pages and admin-corrected pages) ---
+  // Letters and digits of any language count, so Urdu search words highlight too.
+  const cleanToken = s => String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+  // Which words (by position) to highlight: one search word = every word containing it;
+  // several = the words in order, allowing up to 3 stray OCR fragments in between.
+  function findHighlightIndices(cleanWords, query) {
+    const highlighted = new Set();
+    const qWords = String(query || '').trim().split(/\s+/).map(cleanToken).filter(Boolean);
+    if (qWords.length === 1) {
+        cleanWords.forEach((w, idx) => { if (w.includes(qWords[0])) highlighted.add(idx); });
+    } else if (qWords.length > 1) {
+        const MAX_ARTIFACT_SKIP = 3;
+        for (let start = 0; start < cleanWords.length; start++) {
+            if (!cleanWords[start].includes(qWords[0])) continue;
+            let qi = 1, lastMatchIdx = start, cursor = start + 1;
+            while (qi < qWords.length && cursor < cleanWords.length) {
+                const tokenClean = cleanWords[cursor];
+                if (!tokenClean && cursor - lastMatchIdx <= MAX_ARTIFACT_SKIP) { cursor++; continue; }
+                if (tokenClean && (tokenClean.includes(qWords[qi]) || qWords[qi].includes(tokenClean))) {
+                    lastMatchIdx = cursor; qi++; cursor++;
+                } else if (cursor - lastMatchIdx <= MAX_ARTIFACT_SKIP) {
+                    cursor++;
+                } else break;
+            }
+            if (qi >= qWords.length) {
+                for (let k = start; k <= lastMatchIdx; k++) highlighted.add(k);
+                start = lastMatchIdx;
+            }
+        }
+    }
+    return highlighted;
+  }
+
+  // Highlight inside already-rendered HTML (corrected pages) without changing its bold or paragraphs:
+  // each matching word is wrapped in place in a <span class="highlight-word">.
+  function highlightInElement(container, query) {
+    if (!String(query || '').trim()) return;
+    const tokens = [];
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const re = /\S+/g; let m;
+        while ((m = re.exec(node.nodeValue))) tokens.push({ node, start: m.index, end: m.index + m[0].length });
+    }
+    const hits = findHighlightIndices(tokens.map(t => cleanToken(t.node.nodeValue.slice(t.start, t.end))), query);
+    const byNode = new Map();
+    hits.forEach(i => { const t = tokens[i]; if (!byNode.has(t.node)) byNode.set(t.node, []); byNode.get(t.node).push(t); });
+    byNode.forEach((list, node) => {
+        list.sort((a, b) => b.start - a.start);   // from the end, so earlier offsets stay valid
+        for (const t of list) {
+            node.splitText(t.end);                  // text after the word stays in a new node
+            const word = node.splitText(t.start);   // the word itself
+            const span = document.createElement('span');
+            span.className = 'highlight-word';
+            word.parentNode.replaceChild(span, word);
+            span.appendChild(word);
+        }
+    });
+  }
+
   function renderFormattedDocument(container, paragraphs, medH, disableHighlight) {
     container.innerHTML = '';
     const docWrapper = document.createElement('div');
@@ -633,42 +694,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
     
-    const cleanToken = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const highlighted = new Set();
-    const query = (currentSearchQuery || '').trim();
-    
-    if (query && !disableHighlight) {
-        const qWords = query.split(/\s+/).map(cleanToken).filter(Boolean);
-        if (qWords.length === 1) {
-            const q = qWords[0];
-            flat.forEach((entry, idx) => {
-                if (q && cleanToken(entry.word).includes(q)) highlighted.add(idx);
-            });
-        } else if (qWords.length > 1) {
-            const MAX_ARTIFACT_SKIP = 3;
-            for (let start = 0; start < flat.length; start++) {
-                if (!cleanToken(flat[start].word).includes(qWords[0])) continue;
-                let qi = 1;
-                let lastMatchIdx = start;
-                let cursor = start + 1;
-                while (qi < qWords.length && cursor < flat.length) {
-                    const tokenClean = cleanToken(flat[cursor].word);
-                    if (!tokenClean && cursor - lastMatchIdx <= MAX_ARTIFACT_SKIP) {
-                        cursor++; continue;
-                    }
-                    if (tokenClean.includes(qWords[qi]) || qWords[qi].includes(tokenClean)) {
-                        lastMatchIdx = cursor; qi++; cursor++;
-                    } else if (cursor - lastMatchIdx <= MAX_ARTIFACT_SKIP) {
-                        cursor++; 
-                    } else break;
-                }
-                if (qi >= qWords.length) {
-                    for (let k = start; k <= lastMatchIdx; k++) highlighted.add(k);
-                    start = lastMatchIdx; 
-                }
-            }
-        }
-    }
+    const highlighted = disableHighlight ? new Set()
+        : findHighlightIndices(flat.map(entry => cleanToken(entry.word)), currentSearchQuery);
     
     let flatCursor = 0;
     paragraphs.forEach(para => {
@@ -700,6 +727,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!currentDigitalData) return;
     if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
         setSafeHTML(rmReadContainer, currentDigitalData[0].word);
+        highlightInElement(rmReadContainer, currentSearchQuery);   // corrected pages highlight the search too
 
         // FIX: Force the Digital Reader to become an identical padded clone of the Edit Box!
         rmReadContainer.className = "rm-edit-container";
