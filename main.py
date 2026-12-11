@@ -436,7 +436,7 @@ class SecurityHeaders:
 # --- Middleware & Static Files ---
 # Only these sites may call the API from a browser (it used to be every website).
 # Add more with ALLOWED_ORIGINS="https://a.example,https://b.example".
-ALLOWED_ORIGINS = ["https://umarhayatali.github.io",
+ALLOWED_ORIGINS = ["https://umarhayatali.github.io", "https://national-archives-search.vercel.app",
                    "http://localhost:8000", "http://127.0.0.1:8000"] + \
                   [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(

@@ -1,8 +1,8 @@
-// Where the backend is. The GitHub Pages copy of this page talks to the PC through ngrok.
+// Where the backend is. The GitHub Pages and Vercel copies of this page talk to the PC through ngrok.
 // Any other copy (the ngrok address itself, or a test server such as http://localhost:8001)
 // talks to the server that sent it, so a test copy can never reach the live backend by mistake.
 const NGROK_BACKEND_URL = "https://dispense-footman-imprudent.ngrok-free.dev";
-const API_BASE_URL = location.hostname.endsWith("github.io") ? NGROK_BACKEND_URL : "";
+const API_BASE_URL = /(^|\.)(github\.io|vercel\.app)$/.test(location.hostname) ? NGROK_BACKEND_URL : "";
 let pageGroups=[], currentIndex=0, currentCoords=[], currentImg=null;
 let currentDigitalData = null;
 let currentSearchQuery = '';
