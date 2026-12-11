@@ -641,7 +641,7 @@ kbd{
     display: flex; height: 100%; gap: 1.5rem;
 }
 .admin-sidebar {
-    width: 280px; flex-shrink: 0; display: flex; flex-direction: column;
+    width: 240px; flex-shrink: 0; display: flex; flex-direction: column;
     background: rgba(255,255,255,0.03); border: 1px solid rgba(200,168,75,0.15); border-radius: var(--r8);
     overflow: hidden;
 }
@@ -681,7 +681,7 @@ kbd{
 .admin-reject { background: rgba(220,53,69,0.1); color: #721c24; border: 1px solid rgba(220,53,69,0.3); padding: 0.4rem 1rem; border-radius: 4px; cursor: pointer; transition: background 0.2s; }
 .admin-reject:hover { background: rgba(220,53,69,0.2); }
 .admin-content-area {
-    flex: 1; padding: 1.5rem; overflow-y: auto; position: relative; display: flex; justify-content: center; align-items: flex-start;
+    flex: 1; padding: 1rem 1.25rem; overflow-y: auto; position: relative; display: flex; justify-content: center; align-items: flex-start;
 }
 #adminViewImage { max-width: 100%; max-height: 100%; object-fit: contain; display: none; border-radius: 4px; }
 
@@ -956,7 +956,8 @@ kbd{
 .admin-compare { display: none; flex-direction: column; gap: 0.75rem; width: 100%; }
 .ac-summary { font-size: 0.85rem; color: var(--ink-3); min-height: 1.2em; }
 .ac-summary del, .ac-summary ins { margin: 0 0.15rem; }
-.ac-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.ac-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.9rem; align-items: start; }
+.ac-zero { color: var(--ink-4); padding: 0 2px; }
 .ac-col { background: #fff; border: 1px solid rgba(180,160,115,0.4); border-radius: 8px; overflow: hidden; }
 .ac-col-new { border-color: rgba(46,139,87,0.45); }
 .ac-head {
@@ -975,7 +976,7 @@ del.diff-del {
   border-radius: 3px; padding: 0 2px;
 }
 ins.diff-add { background: #cdeed9; color: #0f5132; text-decoration: none; border-radius: 3px; padding: 0 2px; }
-#adminViewPreview { width: 100%; max-width: 760px; }
+#adminViewPreview { width: 100%; max-width: 860px; }
 
 /* =====================================================================
    PHONES (900px wide or less): the reader shows one side at a time, full size.
@@ -1011,3 +1012,63 @@ ins.diff-add { background: #cdeed9; color: #0f5132; text-decoration: none; borde
   .rm-split-container { flex-direction: column; }
   .rm-topbar { padding: 0.35rem 0.75rem; }
 }
+
+/* Phone, portrait: a little less padding so the comparison boxes get more width */
+@media (max-width: 900px) and (orientation: portrait) {
+  #adminReviewSection { padding: 0.5rem !important; }
+  .admin-content-area { padding: 0.5rem; }
+  .ac-body { padding: 0.85rem 1rem; }
+}
+
+/* =====================================================================
+   PHONE TURNED SIDEWAYS (landscape: short screen)
+   Reader: page and text side by side, turn buttons at the edges.
+   Admin review: queue on the left, current and suggested text side by side;
+   the whole window scrolls and Reject / Approve stay pinned at the top.
+   ===================================================================== */
+@media (orientation: landscape) and (max-height: 540px) {
+  /* Reader */
+  .rm-topbar { padding: 0.3rem 0.75rem; }
+  .rm-close { width: 34px; height: 34px; }
+  .rm-hint { display: none; }
+  .rm-body { display: flex; flex-direction: row; align-items: stretch; gap: 0.4rem; padding: 0.4rem 0.5rem; }
+  .rm-view-switch { display: none !important; }
+  .rm-nav { width: 38px; height: 38px; align-self: center; }
+  .rm-split-container { flex-direction: row; gap: 0.4rem; }
+  .reader-modal.rm-show-text .rm-left-pane,
+  .reader-modal.rm-show-page .rm-right-pane,
+  .rm-left-pane, .rm-right-pane { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; }
+  .rm-left-pane { overflow: auto; align-items: flex-start; -webkit-overflow-scrolling: touch; }
+  #modalImage { width: 100%; height: auto; max-width: none; max-height: none; border-radius: 0; }
+  .rm-right-toolbar { flex-wrap: wrap; padding: 0.35rem; gap: 0.3rem; }
+  .rm-right-toolbar button { min-height: 32px; padding: 0 0.55rem; font-size: 0.56rem; }
+  #rmRightContent { padding: 0.75rem 0.9rem !important; }
+  #rmReadContainer > div { font-size: 0.95rem !important; }
+
+  /* Admin portal */
+  #adminPanel { padding: 0; align-items: stretch; }
+  .admin-card { display: block !important; overflow-y: auto !important; width: 100% !important; max-width: none !important;
+    height: 100vh !important; height: 100dvh !important; margin: 0 !important; border-radius: 0 !important; border: none !important; }
+  .admin-head { padding: 0.4rem 0.75rem 0 !important; }
+  .admin-head-row { flex-wrap: nowrap; gap: 0.75rem; padding-right: 2.75rem; margin-bottom: 0.3rem !important; }
+  .admin-head-row h2 { font-size: 1rem; margin: 0 !important; }
+  .admin-head-row p { display: none; }
+  .admin-head-actions button { min-height: 32px; }
+  #closeAdminPanelBtn { top: 0.35rem !important; right: 0.5rem !important; width: 34px; height: 34px; }
+  .admin-main-nav { min-height: 34px; padding: 0.3rem 0.5rem; }
+  #adminReviewSection { flex-direction: row !important; padding: 0.5rem !important; gap: 0.5rem; overflow: visible !important; align-items: flex-start; }
+  .admin-sidebar { width: 190px; flex-shrink: 0; position: sticky; top: 0; max-height: calc(100dvh - 1rem); }
+  .admin-main { flex: 1 1 0; min-width: 0; min-height: 0; overflow: visible; }
+  .admin-main-toolbar { position: sticky; top: 0; z-index: 5; flex-wrap: nowrap; padding: 0.35rem 0.5rem; gap: 0.3rem;
+    border-radius: var(--r8) var(--r8) 0 0; }
+  .admin-tab { padding: 0 0.5rem; font-size: 0.56rem; }
+  .admin-tab, .admin-approve, .admin-reject { min-height: 32px; }
+  .admin-approve, .admin-reject { padding: 0 0.7rem; }
+  .admin-content-area { padding: 0.5rem; overflow: visible; }
+  .ac-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; }
+  .ac-head { padding: 0.45rem 0.7rem; font-size: 0.62rem; }
+  .ac-body { padding: 0.7rem 0.8rem; font-size: 0.92rem; line-height: 1.6; }
+}
+
+/* Keep Change Credentials / Sign Out clear of the close (X) button */
+.admin-head-row { padding-right: 2.75rem; }

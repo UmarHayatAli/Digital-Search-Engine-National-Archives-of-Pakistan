@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.1.0">
+<link rel="stylesheet" href="styles.css?v=2.2.0">
 </head>
 <body>
 <header class="topbar">
@@ -304,7 +304,7 @@
   </div>
 </div>
 <div id="adminPanel" class="about-modal" style="z-index:900;">
-  <div class="about-card admin-card" style="max-width:1100px; width: 95vw; height: 90vh; padding:0; display: flex; flex-direction: column;">
+  <div class="about-card admin-card" style="max-width:1320px; width: 96vw; height: 92vh; padding:0; display: flex; flex-direction: column;">
     <button class="about-close" id="closeAdminPanelBtn" style="position:absolute;top:1rem;right:1rem; z-index:100;"> ✕ </button>
 
     <!-- ADMIN HEADER & TABS -->
@@ -378,7 +378,7 @@
     </div>
 
     <!-- SECTION 2: REVIEW SUGGESTED EDITS (Visible by default) -->
-    <div id="adminReviewSection" class="admin-dashboard" style="padding: 1.5rem 2rem; flex: 1; overflow: hidden; display: flex;">
+    <div id="adminReviewSection" class="admin-dashboard" style="padding: 1.25rem 1.5rem; flex: 1; overflow: hidden; display: flex;">
         <div class="admin-sidebar">
             <div class="admin-sidebar-header">Pending Edits Queue</div>
             <div class="admin-queue" id="adminQueueList">
@@ -389,7 +389,7 @@
         <div class="admin-main">
             <div class="admin-main-toolbar" id="adminToolbar" style="opacity: 0.5; pointer-events: none;">
                 <button class="admin-tab active" id="tabViewCompare">Compare Text</button>
-                <button class="admin-tab" id="tabViewPreview">Formatted Preview</button>
+                <button class="admin-tab" id="tabViewPreview" title="The suggested page exactly as readers will see it once you approve">Preview After Approval</button>
                 <button class="admin-tab" id="tabViewImage">Original Image</button>
 
                 <div class="admin-actions">
@@ -439,7 +439,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.1.0"></script>
+<script src="app.js?v=2.2.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">

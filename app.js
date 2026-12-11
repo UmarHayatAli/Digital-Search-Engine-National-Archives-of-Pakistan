@@ -1513,11 +1513,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const added = ops.filter(o => o.type === 'add' && o.tok !== PARA).length;
       adminCompareSummary.innerHTML = '';
       if (!removed && !added) {
-          adminCompareSummary.textContent = 'The words are the same. Only paragraphs or formatting differ: see Formatted Preview.';
+          adminCompareSummary.textContent = 'The words are the same. Only paragraphs or formatting differ: see Preview After Approval.';
       } else {
-          const del = document.createElement('del'); del.className = 'diff-del'; del.textContent = `${removed} word${removed === 1 ? '' : 's'} removed`;
-          const ins = document.createElement('ins'); ins.className = 'diff-add'; ins.textContent = `${added} word${added === 1 ? '' : 's'} added`;
-          adminCompareSummary.append('Changes: ', del, ' ', ins);
+          // Only colour a count that is above zero, so "0 words removed" is not struck through
+          const part = (n, verb, tag, cls) => {
+              const el = document.createElement(n ? tag : 'span');
+              if (n) el.className = cls; else el.className = 'ac-zero';
+              el.textContent = `${n} word${n === 1 ? '' : 's'} ${verb}`;
+              return el;
+          };
+          adminCompareSummary.append('Changes: ', part(removed, 'removed', 'del', 'diff-del'), ' ', part(added, 'added', 'ins', 'diff-add'));
       }
   }
 
