@@ -21,4 +21,4 @@ logs/
 # Executables and Downloaded Installers
 cloudflared.exe
 *.deb
-*.tgz
+*.tgzPdf_Cache/

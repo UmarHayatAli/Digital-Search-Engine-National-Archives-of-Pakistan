@@ -1072,3 +1072,98 @@ ins.diff-add { background: #cdeed9; color: #0f5132; text-decoration: none; borde
 
 /* Keep Change Credentials / Sign Out clear of the close (X) button */
 .admin-head-row { padding-right: 2.75rem; }
+
+/* =====================================================================
+   DOWNLOAD BOOKS window
+   ===================================================================== */
+.dl-card { max-width: 640px; }
+.dl-inner { padding: 2rem 2.25rem 1.75rem; display: flex; flex-direction: column; max-height: calc(100vh - 4rem); max-height: calc(100dvh - 4rem); }
+.dl-inner .about-header { margin-bottom: 1rem; }
+.dl-intro { color: rgba(255,255,255,0.62); font-size: 0.86rem; line-height: 1.65; margin: 0 0 1.1rem; }
+.dl-intro strong { color: var(--gold-2); font-weight: 600; }
+.dl-search-wrap { margin-bottom: 0.75rem; }
+.dl-filter {
+  width: 100%; padding: 0.75rem 1rem; border-radius: 8px; outline: none;
+  background: rgba(255,255,255,0.04); border: 1px solid rgba(200,168,75,0.22); color: #fff; font-size: 0.92rem;
+  transition: border-color 0.2s, background 0.2s;
+}
+.dl-filter::placeholder { color: rgba(255,255,255,0.35); }
+.dl-filter:focus { border-color: var(--gold-2); background: rgba(255,255,255,0.06); }
+.dl-list {
+  flex: 1 1 auto; min-height: 120px; max-height: 44vh; overflow-y: auto; padding: 0.35rem;
+  border: 1px solid rgba(200,168,75,0.14); border-radius: 10px; background: rgba(0,0,0,0.25);
+}
+.dl-item {
+  position: relative; display: flex; align-items: center; gap: 0.85rem; padding: 0.75rem 0.85rem; border-radius: 8px;
+  cursor: pointer; border: 1px solid transparent; transition: background 0.15s, border-color 0.15s;
+}
+.dl-item + .dl-item { margin-top: 2px; }
+.dl-item:hover { background: rgba(200,168,75,0.07); }
+.dl-item input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.dl-check {
+  flex-shrink: 0; width: 20px; height: 20px; border-radius: 5px; border: 1.5px solid rgba(200,168,75,0.5);
+  display: grid; place-items: center; transition: all 0.15s;
+}
+.dl-item input:checked ~ .dl-check { background: var(--gold-2); border-color: var(--gold-2); }
+.dl-item input:checked ~ .dl-check::after { content: ''; width: 5px; height: 10px; border: solid #15120b; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+.dl-item input:focus-visible ~ .dl-check { outline: 2px solid var(--gold-2); outline-offset: 2px; }
+.dl-item:has(input:checked) { background: rgba(200,168,75,0.12); border-color: rgba(200,168,75,0.35); }
+.dl-name { flex: 1; min-width: 0; color: rgba(255,255,255,0.9); font-family: 'Playfair Display', serif; font-size: 0.98rem; overflow-wrap: anywhere; }
+.dl-tag { flex-shrink: 0; font-family: 'JetBrains Mono', monospace; font-size: 0.6rem; letter-spacing: 0.08em; color: rgba(200,168,75,0.7);
+  border: 1px solid rgba(200,168,75,0.25); border-radius: 99px; padding: 2px 8px; }
+.dl-item-off { opacity: 0.4; cursor: not-allowed; }
+.dl-empty { padding: 1.5rem 1rem; text-align: center; color: rgba(255,255,255,0.45); font-style: italic; font-size: 0.88rem; }
+.dl-error { color: #ff8a80; font-style: normal; }
+.dl-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; }
+.dl-count { color: rgba(255,255,255,0.55); font-size: 0.82rem; }
+.dl-count-full { color: var(--gold-2); }
+.dl-go {
+  min-height: 44px; padding: 0 1.6rem; border: none; border-radius: 8px; cursor: pointer;
+  background: linear-gradient(180deg, #e2c46f 0%, var(--gold-2) 100%); color: #15120b;
+  font-family: 'Cinzel', serif; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  box-shadow: 0 6px 18px rgba(200,168,75,0.22); transition: transform 0.15s, box-shadow 0.15s, opacity 0.15s;
+}
+.dl-go:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(200,168,75,0.32); }
+.dl-go:disabled { opacity: 0.35; cursor: not-allowed; box-shadow: none; }
+.dl-progress:empty { display: none; }
+.dl-progress { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.4rem; max-height: 22vh; overflow-y: auto; }
+.dl-row { display: flex; justify-content: space-between; gap: 1rem; align-items: center; padding: 0.55rem 0.8rem; border-radius: 6px;
+  background: rgba(255,255,255,0.03); font-size: 0.8rem; color: rgba(255,255,255,0.6); }
+.dl-row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(255,255,255,0.85); }
+.dl-row-status { flex-shrink: 0; text-align: right; }
+.dl-row-busy .dl-row-status { color: var(--gold-2); }
+.dl-row-done .dl-row-status { color: #7fd8a4; }
+.dl-row-fail .dl-row-status { color: #ff8a80; white-space: normal; max-width: 60%; }
+.dl-summary { font-size: 0.8rem; color: rgba(255,255,255,0.7); padding: 0.3rem 0.2rem 0; }
+
+/* Admin catalog: public download controls */
+.dl-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid rgba(200,168,75,0.12); }
+.dl-perm-text { flex: 1 1 320px; font-size: 0.75rem; line-height: 1.6; color: rgba(255,255,255,0.55); }
+.dl-perm-text strong { display: block; color: var(--gold-2); font-family: 'Cinzel', serif; font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 2px; }
+.dl-badge { color: #7fd8a4; border: 1px solid rgba(127,216,164,0.4); border-radius: 99px; padding: 0 7px; font-size: 0.68rem; }
+.dl-perm-btns { display: flex; gap: 0.5rem; }
+.dl-perm-btn { min-height: 38px; padding: 0 1rem; border-radius: 6px; cursor: pointer; font-size: 0.78rem; font-weight: 600; transition: background 0.15s; }
+.dl-allow { background: rgba(127,216,164,0.12); color: #7fd8a4; border: 1px solid rgba(127,216,164,0.45); }
+.dl-allow:hover { background: rgba(127,216,164,0.22); }
+.dl-block { background: rgba(255,138,128,0.08); color: #ff8a80; border: 1px solid rgba(255,138,128,0.35); }
+.dl-block:hover { background: rgba(255,138,128,0.16); }
+#adminBookList option.opt-downloadable { color: #7fd8a4; }
+
+@media (max-width: 900px) {
+  .about-modal#downloadsModal { align-items: center; }
+  .dl-inner { padding: 1.25rem 1.1rem 1.1rem; }
+  .dl-filter { font-size: 16px; }
+  .dl-list { max-height: 46vh; }
+  .dl-tag { display: none; }
+  .dl-go { flex-shrink: 0; }
+  .dl-perm-btns { width: 100%; }
+  .dl-perm-btn { flex: 1; min-height: 44px; }
+  .tb-nav .tb-navbtn#openDownloadsBtn { font-size: 0; }
+  .tb-nav .tb-navbtn#openDownloadsBtn::before { content: 'Download'; font-size: 0.6rem; }
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  .dl-inner { padding: 0.9rem 1.1rem; }
+  .dl-intro { margin-bottom: 0.6rem; font-size: 0.8rem; }
+  .dl-list { max-height: 34vh; min-height: 80px; }
+}

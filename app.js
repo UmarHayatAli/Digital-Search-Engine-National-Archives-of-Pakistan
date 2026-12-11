@@ -383,6 +383,144 @@ document.addEventListener('DOMContentLoaded', () => {
   openAboutBtn.addEventListener('click',()=>aboutModal.classList.add('open'));
   closeAboutBtn.addEventListener('click',()=>aboutModal.classList.remove('open'));
   aboutModal.addEventListener('click',e=>{ if(e.target===aboutModal) aboutModal.classList.remove('open'); });
+
+  // ---------------- DOWNLOAD BOOKS (digital text PDF) ----------------
+  const downloadsModal = document.getElementById('downloadsModal');
+  const dlList = document.getElementById('dlList');
+  const dlFilter = document.getElementById('dlFilter');
+  const dlCount = document.getElementById('dlCount');
+  const dlGoBtn = document.getElementById('dlGoBtn');
+  const dlProgress = document.getElementById('dlProgress');
+  let dlMaxBooks = 5, dlBusy = false;
+  const dlSelected = new Set();
+  const bookLabel = b => b.replace(/_/g, ' ');
+
+  // Save a file the browser received (works for both the ngrok and the same-site setup)
+  function saveBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  async function errorText(res) {
+      try { const d = await res.json(); return d.detail || d.error || d.message || `Error ${res.status}`; }
+      catch (e) { return `Error ${res.status}`; }
+  }
+
+  function updateDlCount() {
+      const n = dlSelected.size;
+      dlCount.textContent = n ? `${n} of ${dlMaxBooks} selected` : 'No books selected';
+      dlCount.classList.toggle('dl-count-full', n >= dlMaxBooks);
+      dlGoBtn.disabled = !n || dlBusy;
+      dlGoBtn.textContent = n > 1 ? `Download ${n} Books` : 'Download';
+      dlList.querySelectorAll('input[type=checkbox]').forEach(cb => {
+          cb.disabled = dlBusy || (!cb.checked && n >= dlMaxBooks);
+          cb.closest('.dl-item').classList.toggle('dl-item-off', cb.disabled && !cb.checked);
+      });
+  }
+
+  function filterDlList() {
+      const q = dlFilter.value.trim().toLowerCase();
+      let shown = 0;
+      dlList.querySelectorAll('.dl-item').forEach(it => {
+          const hit = !q || it.dataset.search.includes(q);
+          it.style.display = hit ? '' : 'none';
+          if (hit) shown++;
+      });
+      let none = dlList.querySelector('.dl-nomatch');
+      if (!shown && dlList.querySelector('.dl-item')) {
+          if (!none) { none = document.createElement('div'); none.className = 'dl-empty dl-nomatch'; dlList.appendChild(none); }
+          none.textContent = 'No book title matches your search.';
+      } else if (none) none.remove();
+  }
+
+  async function loadDownloadableBooks() {
+      dlList.innerHTML = '<div class="dl-empty">Loading books…</div>';
+      try {
+          const res = await fetch(`${API_BASE_URL}/api/downloads/books`, { headers: NGROK_HEADERS });
+          if (!res.ok) throw new Error(await errorText(res));
+          const data = await res.json();
+          dlMaxBooks = data.max_per_download || 5;
+          document.getElementById('dlMax').textContent = dlMaxBooks;
+          for (const b of [...dlSelected]) if (!data.books.includes(b)) dlSelected.delete(b);
+          dlList.innerHTML = '';
+          if (!data.books.length) {
+              dlList.innerHTML = '<div class="dl-empty">No books are open for download yet. Please check again later.</div>';
+          }
+          data.books.forEach(b => {
+              const label = document.createElement('label');
+              label.className = 'dl-item';
+              label.dataset.search = bookLabel(b).toLowerCase();
+              const cb = document.createElement('input');
+              cb.type = 'checkbox'; cb.value = b; cb.checked = dlSelected.has(b);
+              cb.addEventListener('change', () => { cb.checked ? dlSelected.add(b) : dlSelected.delete(b); updateDlCount(); });
+              const box = document.createElement('span'); box.className = 'dl-check'; box.setAttribute('aria-hidden', 'true');
+              const name = document.createElement('span'); name.className = 'dl-name'; name.textContent = bookLabel(b);
+              const tag = document.createElement('span'); tag.className = 'dl-tag'; tag.textContent = 'PDF · Text';
+              label.append(cb, box, name, tag);
+              dlList.appendChild(label);
+          });
+          filterDlList();
+      } catch (e) {
+          dlList.innerHTML = '';
+          const err = document.createElement('div'); err.className = 'dl-empty dl-error';
+          err.textContent = e instanceof TypeError ? 'Cannot reach the archive server. Please try again in a moment.' : `Could not load the book list: ${e.message}`;
+          dlList.appendChild(err);
+      }
+      updateDlCount();
+  }
+
+  function openDownloads() {
+      downloadsModal.classList.add('open');
+      if (!dlBusy) { dlProgress.innerHTML = ''; loadDownloadableBooks(); }
+      setTimeout(() => dlFilter.focus(), 80);
+  }
+  function closeDownloads() { downloadsModal.classList.remove('open'); }
+  window.closeDownloads = closeDownloads;
+
+  document.getElementById('openDownloadsBtn').addEventListener('click', openDownloads);
+  document.getElementById('openDownloadsBtn').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDownloads(); } });
+  document.getElementById('closeDownloadsBtn').addEventListener('click', closeDownloads);
+  downloadsModal.addEventListener('click', e => { if (e.target === downloadsModal) closeDownloads(); });
+  dlFilter.addEventListener('input', filterDlList);
+
+  // One book after another: the server builds each PDF (fast if it was built before)
+  dlGoBtn.addEventListener('click', async () => {
+      const books = [...dlSelected];
+      if (!books.length || dlBusy) return;
+      dlBusy = true; updateDlCount();
+      dlProgress.innerHTML = '';
+      const rows = books.map(b => {
+          const row = document.createElement('div'); row.className = 'dl-row';
+          const n = document.createElement('span'); n.className = 'dl-row-name'; n.textContent = bookLabel(b);
+          const st = document.createElement('span'); st.className = 'dl-row-status'; st.textContent = 'Waiting';
+          row.append(n, st); dlProgress.appendChild(row);
+          return { b, row, st };
+      });
+      let done = 0;
+      for (const r of rows) {
+          r.row.className = 'dl-row dl-row-busy'; r.st.textContent = 'Preparing PDF…';
+          try {
+              const res = await fetch(`${API_BASE_URL}/api/downloads/book/${encodeURIComponent(r.b)}`, { headers: NGROK_HEADERS });
+              if (!res.ok) throw new Error(await errorText(res));
+              const blob = await res.blob();
+              saveBlob(blob, `${r.b}.pdf`);
+              r.row.className = 'dl-row dl-row-done';
+              r.st.textContent = `Downloaded · ${blob.size >= 1048576 ? (blob.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(blob.size / 1024)) + ' KB'}`;
+              dlSelected.delete(r.b); done++;
+          } catch (e) {
+              r.row.className = 'dl-row dl-row-fail';
+              r.st.textContent = e instanceof TypeError ? 'Failed: server not reachable' : `Failed: ${e.message}`;
+          }
+      }
+      dlBusy = false;
+      dlList.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = dlSelected.has(cb.value); });
+      updateDlCount();
+      const sum = document.createElement('div'); sum.className = 'dl-summary';
+      sum.textContent = done === rows.length ? `All ${done} book${done === 1 ? '' : 's'} downloaded. Check your Downloads folder.` : `${done} of ${rows.length} downloaded. You can try the failed ones again.`;
+      dlProgress.prepend(sum);
+  });
   
   const readerModal           = document.getElementById('readerModal');
   const modalImage            = document.getElementById('modalImage');
@@ -448,6 +586,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   document.addEventListener('keydown', e => {
     if(aboutModal.classList.contains('open')){ if(e.key==='Escape') aboutModal.classList.remove('open'); return; }
+    if(downloadsModal.classList.contains('open')){ if(e.key==='Escape') closeDownloads(); return; }
     if(!readerModal.classList.contains('open')) return;
     
     if(e.key==='Escape') {
@@ -1600,47 +1739,54 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnDownloadPdf = document.getElementById('btnDownloadPdf');
   
   btnDownloadPdf.addEventListener('click', async () => {
-      const selected = Array.from(adminBookList.selectedOptions).map(opt => opt.value);
-      if(selected.length === 0 || selected[0].includes('No books') || selected[0].includes('Loading')) {
-          window.showCustomAlert('Please select a book to download.');
-          return;
-      }
-      
-      const bookId = selected[0]; 
+      const selected = Array.from(adminBookList.selectedOptions).map(opt => opt.value).filter(Boolean);
+      if (!selected.length) { window.showCustomAlert('Please select a book to download.'); return; }
       const token = sessionStorage.getItem('adminToken');
-      
       btnDownloadPdf.disabled = true;
-      btnDownloadPdf.textContent = 'Generating PDF...';
-      
+      const failed = [];
       try {
-          const res = await fetch(`${API_BASE_URL}/admin/books/download/${encodeURIComponent(bookId)}`, {
-              headers: { 
-                  'Authorization': `Bearer ${token}`,
-                  'ngrok-skip-browser-warning': 'true'
-              }
-          });
-          
-          if (res.status === 401) return handleSessionExpired();
-          if (!res.ok) throw new Error('Failed to generate PDF');
-          
-          // Convert the binary stream into a downloadable file
-          const blob = await res.blob();
-          const downloadUrl = window.URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = downloadUrl;
-          a.download = `${bookId}.pdf`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          window.URL.revokeObjectURL(downloadUrl);
-          
-      } catch(e) {
+          for (let i = 0; i < selected.length; i++) {
+              btnDownloadPdf.textContent = selected.length > 1 ? `Preparing ${i + 1} of ${selected.length}…` : 'Preparing PDF…';
+              const res = await fetch(`${API_BASE_URL}/admin/books/download/${encodeURIComponent(selected[i])}`, {
+                  headers: { 'Authorization': `Bearer ${token}`, ...NGROK_HEADERS }
+              });
+              if (res.status === 401) return handleSessionExpired();
+              if (!res.ok) { failed.push(`${selected[i]} (${await errorText(res)})`); continue; }
+              saveBlob(await res.blob(), `${selected[i]}.pdf`);
+          }
+          if (failed.length) window.showCustomAlert('Could not download: ' + failed.join(', '));
+      } catch (e) {
           window.showCustomAlert('Error downloading PDF: ' + e.message);
       } finally {
           btnDownloadPdf.disabled = false;
           btnDownloadPdf.textContent = 'Download Selected';
       }
   });
+
+  // Allow / stop public download for the selected books
+  async function setDownloadPermission(allow) {
+      const selected = Array.from(adminBookList.selectedOptions).map(opt => opt.value).filter(Boolean);
+      if (!selected.length) { window.showCustomAlert('Select one or more books in the catalog first.'); return; }
+      const token = sessionStorage.getItem('adminToken');
+      try {
+          const res = await fetch(`${API_BASE_URL}/admin/books/download-permissions`, {
+              method: 'POST',
+              headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json', ...NGROK_HEADERS },
+              body: JSON.stringify({ books: selected, allow })
+          });
+          if (res.status === 401) return handleSessionExpired();
+          if (!res.ok) throw new Error(await errorText(res));
+          const n = selected.length;
+          window.showCustomAlert(allow ? `${n} book${n === 1 ? '' : 's'} can now be downloaded by visitors.`
+                                       : `${n} book${n === 1 ? '' : 's'} can no longer be downloaded by visitors.`);
+          await loadAdminBooks();
+          [...adminBookList.options].forEach(o => { o.selected = selected.includes(o.value); });
+      } catch (e) {
+          window.showCustomAlert('Could not change download permission: ' + e.message);
+      }
+  }
+  document.getElementById('btnAllowDownload').addEventListener('click', () => setDownloadPermission(true));
+  document.getElementById('btnBlockDownload').addEventListener('click', () => setDownloadPermission(false));
   const btnPromptDelete = document.getElementById('btnPromptDelete');
   const deleteConfirmModal = document.getElementById('deleteConfirmModal');
   const btnCancelDeleteModal = document.getElementById('btnCancelDeleteModal');
@@ -1662,6 +1808,13 @@ document.addEventListener('DOMContentLoaded', () => {
           if (res.status === 401) return handleSessionExpired();
           if(res.ok) {
               const data = await res.json();
+              let downloadable = new Set();
+              try {
+                  const pr = await fetch(API_BASE_URL + '/admin/books/download-permissions', {
+                      headers: { 'Authorization': `Bearer ${token}`, ...NGROK_HEADERS }
+                  });
+                  if (pr.ok) downloadable = new Set((await pr.json()).allowed);
+              } catch (e) { /* the list still shows, just without the marks */ }
               
               // 1. Clear BOTH dropdowns
               adminBookList.innerHTML = '';
@@ -1676,7 +1829,8 @@ document.addEventListener('DOMContentLoaded', () => {
                       // 2. Add to the Admin Panel Dropdown
                       const opt = document.createElement('option');
                       opt.value = b; 
-                      opt.textContent = b;
+                      opt.textContent = downloadable.has(b) ? `${b}   — Downloadable` : b;
+                      if (downloadable.has(b)) opt.className = 'opt-downloadable';
                       adminBookList.appendChild(opt);
 
                       // 3. NEW: Add to the Public Search Dropdown at the same time!

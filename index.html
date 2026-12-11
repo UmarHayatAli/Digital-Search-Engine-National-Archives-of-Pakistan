@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.2.0">
+<link rel="stylesheet" href="styles.css?v=2.3.0">
 </head>
 <body>
 <header class="topbar">
@@ -32,6 +32,7 @@
   <div class="tb-vline"></div>
   <nav class="tb-nav">
     <div class="tb-navbtn active">Archive Search</div>
+    <div class="tb-navbtn" id="openDownloadsBtn" role="button" tabindex="0">Download Books</div>
     <div class="tb-navbtn" id="openAdminBtn">Admin Portal</div>
     <div class="tb-navbtn gold-btn" id="openAboutBtn">About</div>
   </nav>
@@ -157,6 +158,31 @@
         <div class="ri-title">Begin your search</div>
         <div class="ri-sub">Explore centuries of history, language, and culture preserved in the national collection.</div>
       </div>
+    </div>
+  </div>
+</div>
+<div id="downloadsModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
+  <div class="about-card dl-card">
+    <div class="about-inner dl-inner">
+      <div class="about-header">
+        <div class="about-titles">
+          <div class="about-eyebrow">Digital Text Library</div>
+          <div class="about-title" id="dlTitle">Download Books</div>
+        </div>
+        <button class="about-close" id="closeDownloadsBtn" aria-label="Close"> ✕ </button>
+      </div>
+      <p class="dl-intro">Each book downloads as a PDF of its <strong>digital text</strong>. The text was read from the scanned pages by computer, so it may contain some errors. Choose up to <span id="dlMax">5</span> books at a time.</p>
+      <div class="dl-search-wrap">
+        <input type="search" id="dlFilter" class="dl-filter" placeholder="Find a book by title…" aria-label="Find a book by title" autocomplete="off">
+      </div>
+      <div class="dl-list" id="dlList" role="group" aria-label="Books you can download">
+        <div class="dl-empty">Loading books…</div>
+      </div>
+      <div class="dl-footer">
+        <div class="dl-count" id="dlCount">No books selected</div>
+        <button class="dl-go" id="dlGoBtn" disabled>Download</button>
+      </div>
+      <div class="dl-progress" id="dlProgress" aria-live="polite"></div>
     </div>
   </div>
 </div>
@@ -363,7 +389,7 @@
         <div class="admin-upload-card" style="margin-top: 0; padding: 1rem 2rem;">
             <div class="up-controls" style="align-items: flex-start;">
                 <div class="up-input-group" style="flex: 2;">
-                    <label class="up-label">Archive Catalog (Select to Delete)</label>
+                    <label class="up-label">Archive Catalog (select books, then choose an action)</label>
                     <select id="adminBookList" class="admin-input" multiple style="height: 100px; padding: 0.5rem; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem;">
                         <option disabled>Loading catalog...</option>
                     </select>
@@ -372,6 +398,13 @@
                 <div class="up-actions" style="flex: 1; justify-content: flex-end; height: 100px; padding-bottom: 20px; gap: 0.5rem; display: flex; flex-direction: column;">
                     <button id="btnDownloadPdf" class="admin-btn" style="padding: 0.7rem 1.5rem; width: 100%; background: var(--gold-2); color: var(--ink-1);">Download Selected</button>
                     <button id="btnPromptDelete" class="admin-btn btn-cancel" style="padding: 0.7rem 1.5rem; width: 100%;">Delete Selected</button>
+                </div>
+            </div>
+            <div class="dl-perm-row">
+                <div class="dl-perm-text"><strong>Public download</strong> Books marked <span class="dl-badge">Downloadable</span> can be downloaded by visitors as a text PDF. New books start closed.</div>
+                <div class="dl-perm-btns">
+                    <button id="btnAllowDownload" class="dl-perm-btn dl-allow">Allow Download</button>
+                    <button id="btnBlockDownload" class="dl-perm-btn dl-block">Stop Download</button>
                 </div>
             </div>
         </div>
@@ -439,7 +472,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.2.0"></script>
+<script src="app.js?v=2.3.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">

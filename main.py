@@ -327,6 +327,17 @@ def init_admin_db():
             )
         ''')
 
+        # Per-book settings. allow_download: the admin has cleared this book for public download
+        # (off until the admin allows it). version: goes up whenever the book's text changes, so a
+        # saved PDF of an older version is never served.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS book_settings (
+                book_id TEXT PRIMARY KEY,
+                allow_download INTEGER NOT NULL DEFAULT 0,
+                version INTEGER NOT NULL DEFAULT 0
+            )
+        ''')
+
         # Existing databases get the new column; current admins are not forced to change anything
         columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
         if "must_change_password" not in columns:
@@ -795,6 +806,7 @@ def publish_staged_book(book_id: str, job_id: str):
     if had_old:
         shutil.rmtree(old, ignore_errors=True)
     clear_web_copies(book_id)  # screen copies of the replaced pages are out of date
+    book_text_changed(book_id)  # its saved PDF is out of date too
     invalidate_book_caches()
 
 def discard_leftover_staging():
@@ -1097,75 +1109,12 @@ def parse_ocr_to_html(page_data):
 
 @app.get("/admin/books/download/{book_id}")
 def download_book_pdf(book_id: str, admin: str = Depends(get_current_admin)):
-    conn = get_db_connection()
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT page_number, word, left, top, width, height FROM archives WHERE book_id = ?", (book_id,))
-        rows = cursor.fetchall()
-        
-        if not rows:
-            raise HTTPException(status_code=404, detail="Book not found or empty.")
-        
-        pages = collections.defaultdict(list)
-        for row in rows:
-            p_num = int(row[0]) if str(row[0]).isdigit() else row[0]
-            pages[p_num].append({
-                "word": row[1], 
-                "left": int(float(row[2])), 
-                "top": int(float(row[3])),
-                "width": int(float(row[4])), 
-                "height": int(float(row[5]))
-            })
-        
-        # Numbered pages first in order, then anything odd (from older data) by name, so sorting never fails
-        sorted_page_keys = sorted(pages.keys(), key=lambda x: (0, int(x), "") if str(x).isdigit() else (1, 0, str(x)))
-        
-        html_content = """
-        <html>
-        <head>
-        <style>
-            @page { size: A4; margin: 2cm; }
-            body { font-family: Helvetica, sans-serif; font-size: 13pt; line-height: 1.6; color: #111; }
-            p { margin-bottom: 1.2rem; text-align: justify; }
-            .page-break { page-break-after: always; }
-        </style>
-        </head>
-        <body>
-        """
-        
-        html_content += f"<h1 style='text-align:center; margin-bottom: 80px; font-size: 24pt;'>{html_escape(book_id.replace('_', ' '))}</h1>"
-        html_content += "<div class='page-break'></div>"
-        
-        for p_key in sorted_page_keys:
-            page_data = pages[p_key]
-            
-            # Identify if it is an Admin-Approved Edit or Raw OCR
-            if len(page_data) == 1 and is_corrected_row(page_data[0]["left"], page_data[0]["top"], page_data[0]["width"], page_data[0]["height"]):
-                # Safe HTML only (corrected_html cleans older rows): the PDF builder would otherwise
-                # load files named in <img> tags.
-                html_content += corrected_html(cursor, book_id, p_key, page_data[0]["word"])
-            else:
-                html_content += parse_ocr_to_html(page_data)
-            
-            # Replaced the page break with a small invisible gap so pages flow continuously
-            html_content += "<div style='margin-bottom: 1.5rem;'></div>"
-        
-        html_content += "</body></html>"
-        
-        # Compile HTML to PDF in memory
-        pdf_buffer = BytesIO()
-        pisa_status = pisa.CreatePDF(BytesIO(html_content.encode('utf-8')), dest=pdf_buffer)
-        
-        if pisa_status.err:
-            raise HTTPException(status_code=500, detail="PDF generation failed.")
-            
-        pdf_buffer.seek(0)
-        from fastapi.responses import StreamingResponse
-        headers = {'Content-Disposition': f'attachment; filename="{book_id}.pdf"'}
-        return StreamingResponse(pdf_buffer, media_type="application/pdf", headers=headers)
-        
-    finally:
-        conn.close()
+    """The admin can download any book, whether or not it is open for public download."""
+    path = get_book_pdf(book_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Book not found or empty.")
+    return FileResponse(path, media_type="application/pdf", filename=f"{book_id}.pdf")
+
 # The book list is read on every home page visit, and listing distinct titles scans the whole
 # text table. It only changes when a book is published or deleted, so it is kept in memory.
 _book_list_cache = {"books": None, "at": 0.0}
@@ -1192,6 +1141,186 @@ def get_all_books():
         _book_list_cache.update(books=books, at=time.time())
     return {"books": books}
 
+# =====================================================================
+# BOOK DOWNLOADS (digital text PDF)
+# A book's PDF is built from its text (OCR text, with approved corrections) once, saved in Pdf_Cache,
+# and reused until the book's text changes. Building is slow work for the server, so at most
+# PDF_BUILD_SLOTS run at once and two requests for the same book share one build.
+# =====================================================================
+PDF_CACHE_DIR = os.path.realpath('Pdf_Cache')
+PDF_BUILD_SLOTS = threading.Semaphore(2)
+_pdf_build_locks = collections.defaultdict(threading.Lock)
+_pdf_build_locks_guard = threading.Lock()
+MAX_BOOKS_PER_DOWNLOAD = 5
+
+def _pdf_key(book_id: str) -> str:
+    import hashlib
+    return hashlib.sha256(book_id.encode("utf-8")).hexdigest()[:32]  # any title is a safe file name
+
+def _book_version(cursor, book_id: str) -> int:
+    row = cursor.execute("SELECT version FROM book_settings WHERE book_id = ?", (book_id,)).fetchone()
+    return row[0] if row else 0
+
+def book_text_changed(book_id: str, conn=None):
+    """Call after a book's text changes (upload, replacement, approved correction): its saved PDF is dropped."""
+    own = conn is None
+    conn = conn or get_db_connection()
+    try:
+        conn.execute("INSERT INTO book_settings (book_id, version) VALUES (?, 1) "
+                     "ON CONFLICT(book_id) DO UPDATE SET version = version + 1", (book_id,))
+        if own:
+            conn.commit()
+    finally:
+        if own:
+            conn.close()
+    _remove_saved_pdfs(book_id)
+
+def _remove_saved_pdfs(book_id: str, keep=None):
+    key = _pdf_key(book_id)
+    if not os.path.isdir(PDF_CACHE_DIR):
+        return
+    for name in os.listdir(PDF_CACHE_DIR):
+        if name.startswith(key + "_") and name != keep:
+            try:
+                os.remove(os.path.join(PDF_CACHE_DIR, name))
+            except OSError:
+                pass
+
+def render_book_pdf(cursor, book_id: str):
+    """The book's text as PDF bytes, or None if the book has no text."""
+    cursor.execute("SELECT page_number, word, left, top, width, height FROM archives WHERE book_id = ?", (book_id,))
+    rows = cursor.fetchall()
+    if not rows:
+        return None
+    pages = collections.defaultdict(list)
+    for row in rows:
+        p_num = int(row[0]) if str(row[0]).isdigit() else row[0]
+        pages[p_num].append({"word": row[1], "left": int(float(row[2])), "top": int(float(row[3])),
+                             "width": int(float(row[4])), "height": int(float(row[5]))})
+    # Numbered pages first in order, then anything odd (from older data) by name, so sorting never fails
+    sorted_page_keys = sorted(pages.keys(), key=lambda x: (0, int(x), "") if str(x).isdigit() else (1, 0, str(x)))
+    parts = ["""<html><head><style>
+        @page { size: A4; margin: 2cm; }
+        body { font-family: Helvetica, sans-serif; font-size: 13pt; line-height: 1.6; color: #111; }
+        p { margin-bottom: 1.2rem; text-align: justify; }
+        .page-break { page-break-after: always; }
+        </style></head><body>""",
+        f"<h1 style='text-align:center; margin-bottom: 80px; font-size: 24pt;'>{html_escape(book_id.replace('_', ' '))}</h1>",
+        "<p style='text-align:center; font-size: 10pt; color: #555;'>Digital text from the National Archives of Pakistan search engine. "
+        "This text was read from the scanned pages by computer and may contain errors.</p>",
+        "<div class='page-break'></div>"]
+    for p_key in sorted_page_keys:
+        page_data = pages[p_key]
+        if len(page_data) == 1 and is_corrected_row(page_data[0]["left"], page_data[0]["top"], page_data[0]["width"], page_data[0]["height"]):
+            # Safe HTML only (corrected_html cleans older rows): the PDF builder would otherwise
+            # load files named in <img> tags.
+            parts.append(corrected_html(cursor, book_id, p_key, page_data[0]["word"]))
+        else:
+            parts.append(parse_ocr_to_html(page_data))
+        parts.append("<div style='margin-bottom: 1.5rem;'></div>")
+    parts.append("</body></html>")
+    out = BytesIO()
+    if pisa.CreatePDF(BytesIO("".join(parts).encode("utf-8")), dest=out).err:
+        raise RuntimeError("PDF generation failed.")
+    return out.getvalue()
+
+def get_book_pdf(book_id: str):
+    """Path of the book's saved PDF, building it first if needed. None if the book does not exist."""
+    with _pdf_build_locks_guard:
+        lock = _pdf_build_locks[book_id]
+    with lock:  # a second request for the same book waits for this build and then reuses it
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            version = _book_version(cursor, book_id)
+            name = f"{_pdf_key(book_id)}_v{version}.pdf"
+            path = os.path.join(PDF_CACHE_DIR, name)
+            if os.path.isfile(path):
+                return path
+            with PDF_BUILD_SLOTS:
+                data = render_book_pdf(cursor, book_id)
+            if data is None:
+                return None
+            if _book_version(cursor, book_id) != version:
+                # The text changed while building: hand this copy out once, but do not keep it
+                tmp_dir = os.path.join(PDF_CACHE_DIR, "tmp"); os.makedirs(tmp_dir, exist_ok=True)
+                path = os.path.join(tmp_dir, f"{uuid.uuid4().hex}.pdf")
+                with open(path, "wb") as f:
+                    f.write(data)
+                return path
+            os.makedirs(PDF_CACHE_DIR, exist_ok=True)
+            tmp = f"{path}.{uuid.uuid4().hex}.tmp"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+            _remove_saved_pdfs(book_id, keep=name)
+            return path
+        finally:
+            conn.close()
+
+def downloadable_books(cursor) -> list:
+    allowed = {r[0] for r in cursor.execute("SELECT book_id FROM book_settings WHERE allow_download = 1")}
+    return [b for b in get_all_books()["books"] if b in allowed]
+
+@app.get("/api/downloads/books")
+def list_downloadable_books():
+    conn = get_db_connection()
+    try:
+        books = downloadable_books(conn.cursor())
+    finally:
+        conn.close()
+    return {"books": books, "max_per_download": MAX_BOOKS_PER_DOWNLOAD}
+
+@app.get("/api/downloads/book/{book_id}")
+def download_public_book(book_id: str, request: Request):
+    # NOTE: once user accounts exist (next step), this will also require a logged-in user.
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT allow_download FROM book_settings WHERE book_id = ?", (book_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row or not row[0] or book_id not in get_all_books()["books"]:
+        raise HTTPException(status_code=403, detail="This book is not available for download.")
+    if not download_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"detail": "Download limit reached (20 books per hour). Please try again later."})
+    try:
+        path = get_book_pdf(book_id)
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    if path is None:
+        raise HTTPException(status_code=404, detail="Book not found or empty.")
+    return FileResponse(path, media_type="application/pdf", filename=f"{book_id}.pdf",
+                        headers={"Cache-Control": "no-store"})
+
+class DownloadPermissionPayload(BaseModel):
+    books: list[str]
+    allow: bool
+
+@app.get("/admin/books/download-permissions")
+def get_download_permissions(admin: str = Depends(get_current_admin)):
+    conn = get_db_connection()
+    try:
+        return {"allowed": downloadable_books(conn.cursor())}
+    finally:
+        conn.close()
+
+@app.post("/admin/books/download-permissions")
+def set_download_permissions(payload: DownloadPermissionPayload, admin: str = Depends(get_current_admin)):
+    existing = set(get_all_books()["books"])
+    books = [b for b in dict.fromkeys(payload.books) if b in existing]
+    if not books:
+        raise HTTPException(status_code=404, detail="None of those books exist.")
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.executemany("INSERT INTO book_settings (book_id, allow_download) VALUES (?, ?) "
+                             "ON CONFLICT(book_id) DO UPDATE SET allow_download = excluded.allow_download",
+                             [(b, int(payload.allow)) for b in books])
+    finally:
+        conn.close()
+    audit("download_permission_changed", username=admin, titles=books, allow=payload.allow)
+    return {"status": "success", "changed": books, "allow": payload.allow}
+
 @app.delete("/admin/books")
 def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_current_admin)):
     import shutil
@@ -1212,6 +1341,7 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
                 continue
             cursor.execute("DELETE FROM archives WHERE book_id = ?", (book_id,))
             cursor.execute("DELETE FROM page_html WHERE book_id = ?", (book_id,))
+            cursor.execute("DELETE FROM book_settings WHERE book_id = ?", (book_id,))  # a re-upload must be allowed again
             deleted.append(book_id)
             try:
                 folders.append(book_image_dir(book_id))
@@ -1235,6 +1365,8 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
                 shutil.rmtree(os.path.join(WEB_CACHE_DIR, os.path.basename(folder)), ignore_errors=True)
             except OSError:
                 image_errors += 1
+        for book_id in deleted:
+            _remove_saved_pdfs(book_id)
         invalidate_book_caches()
 
         message = f"Successfully deleted {len(deleted)} book(s) and their images."
@@ -1279,6 +1411,7 @@ def client_ip(request: Request) -> str:
 page_text_limiter = RateLimiter(180, 60)      # the reader also prefetches neighbouring pages
 search_limiter = RateLimiter(30, 60)
 suggestion_limiter = RateLimiter(10, 600)
+download_limiter = RateLimiter(20, 3600)  # books per visitor per hour
 MAX_PENDING_SUGGESTIONS = 1000
 
 @app.get("/search")
@@ -1600,7 +1733,10 @@ async def resolve_edit(payload: ResolveEditPayload, admin: str = Depends(get_cur
             cursor.execute("UPDATE pending_edits SET status = 'superseded' WHERE book_id = ? AND page_number = ? AND status = 'pending'",
                            (book_id, page_number))
             superseded = cursor.rowcount
+            conn.execute("INSERT INTO book_settings (book_id, version) VALUES (?, 1) "
+                         "ON CONFLICT(book_id) DO UPDATE SET version = version + 1", (book_id,))
             conn.commit()
+            _remove_saved_pdfs(book_id)  # the saved PDF has the old text of this page
             audit("suggestion_approved", username=admin, edit_id=payload.edit_id, title=book_id, page=page_number, superseded=superseded)
             return {"status": "approved", "superseded": superseded}, (book_id, page_number)
         except Exception:
