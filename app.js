@@ -124,7 +124,8 @@ function fetchPageText(bookId, page) {
         if (r.missing) return { ok: false, missing: true };
         if (!r.res) return { ok: false };
         const data = await r.res.json();
-        return data && data.length ? { ok: true, data } : { ok: false, missing: true };
+        // An empty list is a real page with no recognisable text (a blank cover, a stamp, a picture)
+        return Array.isArray(data) ? { ok: true, data } : { ok: false, missing: true };
     });
 }
 function forgetPageText(bookId, page) {
@@ -306,12 +307,14 @@ document.addEventListener('DOMContentLoaded', () => {
     leftImageContainer.style.display='block'; plIdle.style.display='none';
     plStatus.textContent=pd[0].page_number.replace('_',' ').toUpperCase(); plStatus.classList.add('on');
 
-    // Only the newest result may set the picture: a slow image for an earlier result is ignored
+    // Only the newest result may set the picture: a slow image for an earlier result is ignored.
+    // Until it arrives, the previous picture is faded right down under a loading bar, so it is
+    // never mistaken for the page named beside it.
     const viewId = ++resultViewId;
-    leftImage.style.opacity = '0.3';
+    showPageLoader(leftImageContainer, leftImage, `Loading page ${pageNo}…`);
     fetchPageImage(bookId, pageNo).then(r => {
         if (viewId !== resultViewId) return;
-        leftImage.style.opacity = '1';
+        hidePageLoader(leftImageContainer, leftImage);
         if (r.ok) {
             leftImage.onload = () => drawHL(leftImage, currentCoords, highlightOverlay);
             leftImage.src = r.objectUrl;
@@ -327,6 +330,25 @@ document.addEventListener('DOMContentLoaded', () => {
   
   function drawHL(imgEl, coords, overlayEl) {
     overlayEl.innerHTML = '';
+  }
+
+  // --- Page loading indicator: a moving bar and a label over a strongly faded picture ---
+  function showPageLoader(container, img, label) {
+    let loader = container.querySelector(':scope > .page-loader');
+    if (!loader) {
+        loader = document.createElement('div');
+        loader.className = 'page-loader';
+        loader.setAttribute('role', 'status');
+        loader.innerHTML = '<div class="page-loader-track"><div class="page-loader-bar"></div></div><div class="page-loader-label"></div>';
+        container.appendChild(loader);
+    }
+    loader.querySelector('.page-loader-label').textContent = label;
+    container.classList.add('is-loading');
+    img.style.opacity = '0.08';
+  }
+  function hidePageLoader(container, img) {
+    container.classList.remove('is-loading');
+    img.style.opacity = '1';
   }
   
   prevBtn.addEventListener('click',()=>{ 
@@ -385,6 +407,24 @@ document.addEventListener('DOMContentLoaded', () => {
   const rmReadContainer       = document.getElementById('rmReadContainer');
   const rmEditContainer       = document.getElementById('rmEditContainer');
   
+  const rmLeftPane            = document.querySelector('.rm-left-pane');
+
+  // Phones show one side of the reader at a time, full size: the scanned page or its text.
+  // The choice is remembered for the visit. Wide screens show both and ignore this.
+  const rmViewButtons = document.querySelectorAll('.rm-view-switch button');
+  function setReaderView(view) {
+      readerModal.classList.toggle('rm-show-page', view === 'page');
+      readerModal.classList.toggle('rm-show-text', view !== 'page');
+      rmViewButtons.forEach(b => {
+          const on = b.dataset.view === view;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      sessionStorage.setItem('readerView', view);
+  }
+  rmViewButtons.forEach(b => b.addEventListener('click', () => setReaderView(b.dataset.view)));
+  setReaderView(sessionStorage.getItem('readerView') === 'page' ? 'page' : 'text');
+
   let currentReaderUrl='';
   let currentOriginalImageUrl='';
   let resultViewId = 0;   // increases each time a different search result is shown
@@ -435,14 +475,16 @@ document.addEventListener('DOMContentLoaded', () => {
     modalDocTitle.textContent = bookId || 'Document Reader';
     cancelUnwantedDownloads(bookId, page);
 
-    // Dim the previous picture until the new one arrives, so an old page never sits beside new text
-    modalImage.style.opacity = '0.2';
+    // Fade the previous picture right down under a loading bar. The new picture is only shown once
+    // its text has arrived as well, so the scan and the text always show the same page.
+    showPageLoader(rmLeftPane, modalImage, `Loading page ${page}…`);
+    rmLeftPane.scrollTop = 0;   // phones scroll the scan: start each page at its top
     if (modalHighlightOverlay) modalHighlightOverlay.textContent = '';
-    fetchPageImage(bookId, page).then(r => {
+    Promise.all([fetchPageImage(bookId, page), fetchPageText(bookId, page)]).then(([r]) => {
         if (viewId !== readerViewId) return;
+        hidePageLoader(rmLeftPane, modalImage);
         if (r.ok) {
             modalImage.src = r.objectUrl;
-            modalImage.style.opacity = '1';
         } else {
             modalImage.removeAttribute('src');
             if (modalHighlightOverlay) modalHighlightOverlay.innerHTML = '<div style="color:#ff6b6b; text-align:center; padding-top:40%;">Page image not available</div>';
@@ -484,14 +526,16 @@ document.addEventListener('DOMContentLoaded', () => {
   prevBookPage.addEventListener('click',()=>turnBookPage(-1));
   nextBookPage.addEventListener('click',()=>turnBookPage(1));
 
-  // Touch screens: swipe the scanned page left or right to turn pages.
+  // Touch screens: swipe the page or the text left or right to turn pages.
   // Only a clearly sideways swipe counts, so scrolling and pinch-zoom still work.
-  const rmLeftPane = document.querySelector('.rm-left-pane');
+  const rmSplit = document.querySelector('.rm-split-container');
   let swipeStart = null;
-  rmLeftPane.addEventListener('touchstart', e => {
-      swipeStart = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  rmSplit.addEventListener('touchstart', e => {
+      // Not while a correction is being typed: a sideways drag there selects text, and turning the page would lose it
+      const editing = rmEditContainer.getAttribute('contenteditable') === 'true';
+      swipeStart = !editing && e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
   }, { passive: true });
-  rmLeftPane.addEventListener('touchend', e => {
+  rmSplit.addEventListener('touchend', e => {
       if (!swipeStart || e.changedTouches.length !== 1) return;
       const dx = e.changedTouches[0].clientX - swipeStart.x;
       const dy = e.changedTouches[0].clientY - swipeStart.y;
@@ -597,7 +641,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if(!match) return showErrorState();
 
     try {
-      const r = await fetchPageText(bookId, match[0]);
+      // Waits for the picture too, so the text never shows one page while the scan still shows another
+      const [r] = await Promise.all([fetchPageText(bookId, match[0]), fetchPageImage(bookId, parseInt(match[0], 10))]);
       if (viewId !== readerViewId) return;   // the reader has moved to another page meanwhile
       if (!r.ok) return showErrorState();
       const data = r.data;
@@ -727,8 +772,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const rmBody = document.querySelector('.rm-body');
     if (rmBody) rmBody.style.alignItems = 'stretch';
     rmRightContent.style.cssText = 'flex: 1; padding: 2rem; overflow-y: auto; overflow-x: auto; height: 100%; display: block;';    rmReadContainer.style.cssText = 'display: block; width: 100%; max-width: 680px; margin: 0 auto; padding-bottom: 4rem;';
+    rmReadContainer.className = '';
     if (!currentDigitalData) return;
-    if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
+    if (currentDigitalData.length === 0) {
+        // A real page of the book with nothing for OCR to read: a blank page, a cover, a stamp or a picture
+        rmReadContainer.innerHTML = '';
+        const note = document.createElement('div');
+        note.className = 'rm-blank-note';
+        note.innerHTML = '<strong>No text on this page</strong><span>The scan has no words the system could read. It may be a blank page, a cover, a stamp or a picture. If it does contain text, you can type it in with Suggest Edit.</span>';
+        rmReadContainer.appendChild(note);
+    } else if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
         setSafeHTML(rmReadContainer, currentDigitalData[0].word);
         highlightInElement(rmReadContainer, currentSearchQuery);   // corrected pages highlight the search too
 
@@ -777,7 +830,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function enterEditMode() {
-    if (!currentDigitalData || currentDigitalData.length === 0) return;
+    if (!currentDigitalData) return;
     btnReadMode.style.display = 'none';
     btnCopyText.style.display = 'none';
     btnSuggestEdit.style.display = 'none';
@@ -786,7 +839,9 @@ document.addEventListener('DOMContentLoaded', () => {
     rmReadContainer.style.display = 'none';
     rmEditContainer.style.display = 'block';
     rmEditContainer.setAttribute('contenteditable', 'true');
-    if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
+    if (currentDigitalData.length === 0) {
+        rmEditContainer.innerHTML = '<p><br></p>';   // a page without text: start from an empty paragraph
+    } else if (currentDigitalData.length === 1 && currentDigitalData[0].left === 0) {
         setSafeHTML(rmEditContainer, currentDigitalData[0].word);
     } else {
         const { paragraphs } = parseOCRData(currentDigitalData);
@@ -902,8 +957,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const adminViewNew = document.getElementById('adminViewNew');
   
   const tabViewImage = document.getElementById('tabViewImage');
-  const tabViewOld = document.getElementById('tabViewOld');
-  const tabViewNew = document.getElementById('tabViewNew');
+  const tabViewCompare = document.getElementById('tabViewCompare');
+  const adminCompare = document.getElementById('adminCompare');
+  const adminCompareSummary = document.getElementById('adminCompareSummary');
+  const tabViewPreview = document.getElementById('tabViewPreview');
+  const adminViewPreview = document.getElementById('adminViewPreview');
   
   const btnApproveEdit = document.getElementById('btnApproveEdit');
   const btnRejectEdit = document.getElementById('btnRejectEdit');
@@ -1211,17 +1269,47 @@ document.addEventListener('DOMContentLoaded', () => {
   doLoginBtn.addEventListener('click', loginAdmin);
   adminPassword.addEventListener('keypress', e => { if(e.key === 'Enter') loginAdmin(); });
   
+  // --- Login lock: after too many wrong attempts the server refuses logins from this device for a while.
+  // The time left counts down here, the Login button stays off until it ends, and it survives a reload.
+  function loginLockedUntil() {
+      return parseInt(sessionStorage.getItem('loginLockedUntil') || '0', 10);
+  }
+  function showLoginLock() {
+      clearInterval(showLoginLock.timer);
+      const tick = () => {
+          const left = Math.ceil((loginLockedUntil() - Date.now()) / 1000);
+          if (left <= 0) {
+              clearInterval(showLoginLock.timer);
+              sessionStorage.removeItem('loginLockedUntil');
+              doLoginBtn.disabled = false;
+              doLoginBtn.textContent = 'Login';
+              adminLoginError.textContent = 'You can try logging in again now.';
+              adminLoginError.style.display = 'block';
+              return;
+          }
+          const mm = Math.floor(left / 60), ss = String(left % 60).padStart(2, '0');
+          doLoginBtn.disabled = true;
+          doLoginBtn.textContent = `Locked: ${mm}:${ss}`;
+          adminLoginError.textContent = `Too many failed attempts. You can try again in ${mm}:${ss}.`;
+          adminLoginError.style.display = 'block';
+      };
+      tick();
+      showLoginLock.timer = setInterval(tick, 1000);
+  }
+  if (loginLockedUntil() > Date.now()) showLoginLock();
+
   async function loginAdmin() {
     const username = adminUsername.value.trim();
     const password = adminPassword.value;
     if (!username || !password) return;
+    if (loginLockedUntil() > Date.now()) return showLoginLock();
     doLoginBtn.textContent = 'Authenticating...';
     doLoginBtn.disabled = true;
     adminLoginError.style.display = 'none';
     const formData = new URLSearchParams();
     formData.append('username', username);
     formData.append('password', password);
-    
+
     try {
       const res = await fetch(API_BASE_URL + '/admin/login', {
         method: 'POST',
@@ -1229,7 +1317,21 @@ document.addEventListener('DOMContentLoaded', () => {
         body: formData
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Login failed');
+      if (res.status === 429 && data.retry_after) {
+          adminPassword.value = '';
+          sessionStorage.setItem('loginLockedUntil', String(Date.now() + data.retry_after * 1000));
+          showLoginLock();
+          return;
+      }
+      if (!res.ok) {
+          let message = data.detail || 'Login failed';
+          if (typeof data.attempts_left === 'number') {
+              message += data.attempts_left === 1
+                  ? ' 1 attempt left before login is locked for 15 minutes.'
+                  : ` ${data.attempts_left} attempts left before login is locked for 15 minutes.`;
+          }
+          throw new Error(message);
+      }
       sessionStorage.setItem('adminToken', data.access_token);
       adminLoginModal.classList.remove('open');
       adminUsername.value = ''; adminPassword.value = '';
@@ -1243,10 +1345,10 @@ document.addEventListener('DOMContentLoaded', () => {
       loadAdminBooks();
       checkActiveUpload();
     } catch (err) {
-      adminLoginError.textContent = err.message;
+      adminLoginError.textContent = (err instanceof TypeError) ? 'Cannot reach the archive server. Please try again.' : err.message;
       adminLoginError.style.display = 'block';
     } finally {
-      doLoginBtn.textContent = 'Login'; doLoginBtn.disabled = false;
+      if (loginLockedUntil() <= Date.now()) { doLoginBtn.textContent = 'Login'; doLoginBtn.disabled = false; }
     }
   }
   function handleSessionExpired() {
@@ -1301,6 +1403,66 @@ document.addEventListener('DOMContentLoaded', () => {
       }
   }
   
+  // --- Admin review: current text and suggested text side by side, with the changed words marked ---
+  // Paragraphs of an approved correction (HTML) or of a page read by OCR, as plain strings
+  function htmlToParagraphs(html) {
+      const holder = document.createElement('div');
+      setSafeHTML(holder, html);
+      holder.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+      holder.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, tr').forEach(el => el.append('\n\n'));
+      return holder.textContent.split(/\n\s*\n/).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  }
+  function pageDataToParagraphs(data) {
+      if (!data || !data.length) return [];
+      if (data.length === 1 && data[0].left === 0) return htmlToParagraphs(data[0].word);
+      return parseOCRData(data).paragraphs.map(para => para.map(w => w.word.trim()).join(' ')).filter(Boolean);
+  }
+  const PARA = '\u2029';   // stands for a paragraph break among the words
+  function paragraphsToTokens(paragraphs) {
+      const tokens = [];
+      paragraphs.forEach((p, i) => { if (i) tokens.push(PARA); tokens.push(...p.split(/\s+/).filter(Boolean)); });
+      return tokens;
+  }
+  // Word-level difference (longest common subsequence). Returns [{type: 'same'|'del'|'add', tok}]
+  function diffWords(a, b) {
+      const n = a.length, m = b.length;
+      if (n * m > 4000000) return null;   // far longer than any page: skip the marking
+      const w = m + 1, L = new Uint32Array((n + 1) * w);
+      for (let i = n - 1; i >= 0; i--)
+          for (let j = m - 1; j >= 0; j--)
+              L[i * w + j] = a[i] === b[j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+      const ops = [];
+      let i = 0, j = 0;
+      while (i < n && j < m) {
+          if (a[i] === b[j]) { ops.push({ type: 'same', tok: a[i] }); i++; j++; }
+          else if (L[(i + 1) * w + j] >= L[i * w + j + 1]) ops.push({ type: 'del', tok: a[i++] });
+          else ops.push({ type: 'add', tok: b[j++] });
+      }
+      while (i < n) ops.push({ type: 'del', tok: a[i++] });
+      while (j < m) ops.push({ type: 'add', tok: b[j++] });
+      return ops;
+  }
+  // Writes one side of the comparison: words in paragraphs, changed runs wrapped in a marked span
+  function renderDiffSide(container, ops, markType) {
+      container.innerHTML = '';
+      let p = document.createElement('p'), run = null, runType = null;
+      const flush = () => { run = null; runType = null; };
+      ops.forEach(op => {
+          if (op.type !== 'same' && op.type !== markType) return;   // the other side's change
+          if (op.tok === PARA) { if (p.childNodes.length) container.appendChild(p); p = document.createElement('p'); flush(); return; }
+          const type = op.type === 'same' ? 'same' : markType;
+          if (p.childNodes.length) (run && runType === type ? run : p).appendChild(document.createTextNode(' '));
+          if (!run || runType !== type) {
+              run = type === 'same' ? document.createElement('span') : document.createElement(markType === 'del' ? 'del' : 'ins');
+              if (type !== 'same') run.className = 'diff-' + markType;
+              runType = type;
+              p.appendChild(run);
+          }
+          run.appendChild(document.createTextNode(op.tok));
+      });
+      if (p.childNodes.length) container.appendChild(p);
+  }
+
   async function selectEdit(edit, uiElement) {
       activeEditData = edit;
       document.querySelectorAll('.admin-queue-item').forEach(el => el.classList.remove('active'));
@@ -1313,84 +1475,72 @@ document.addEventListener('DOMContentLoaded', () => {
       fetchPageImage(edit.book_id, parseInt(edit.page_number, 10)).then(r => {
           if (adminViewId === selectEdit.viewId && r.ok) adminViewImage.src = r.objectUrl;  // ignore a slow image for a previously clicked edit
       });
-          
-      adminViewOld.innerHTML = '<div style="font-style:italic;">Loading current text...</div>';
-      
+
+      // Suggested text is untrusted: it is only ever read through the allowlist (setSafeHTML) or as text
+      setSafeHTML(adminViewPreview, edit.suggested_text);
+      adminViewOld.innerHTML = '<p class="ac-wait">Loading current text…</p>';
+      adminViewNew.innerHTML = '';
+      adminCompareSummary.textContent = '';
+      switchAdminTab('compare');
+
+      let oldParagraphs = null;
       try {
           const res = await fetch(`${API_BASE_URL}/api/page/${encodeURIComponent(edit.book_id)}/${encodeURIComponent(edit.page_number)}`, {
               headers: { 'ngrok-skip-browser-warning': 'true' }
           });
-          if(res.ok) {
-              const oldData = await res.json();
-              
-              // NEW FIX: Check if it is pre-formatted HTML (left === 0)
-              if (oldData && oldData.length === 1 && oldData[0].left === 0) {
-                  setSafeHTML(adminViewOld, oldData[0].word);
-                  
-                  // Make it look perfectly identical to the Edit box
-                  adminViewOld.className = "rm-edit-container";
-                  adminViewOld.style.whiteSpace = "normal";
-                  adminViewOld.style.fontFamily = "";
-                  adminViewOld.style.fontSize = "";
-                  adminViewOld.style.lineHeight = "";
-                  adminViewOld.style.color = "";
-                  adminViewOld.style.textAlign = "";
-                  adminViewOld.style.padding = "1.5rem";
-                  adminViewOld.style.boxSizing = "border-box";
-              } else {
-                  // OLD BEHAVIOR: If it's raw OCR, parse it normally
-                  const { paragraphs, medH } = parseOCRData(oldData);
-                  renderFormattedDocument(adminViewOld, paragraphs, medH, true);
-              }
-          } else {
-              adminViewOld.innerHTML = '<div style="color:var(--crimson);">Error fetching current OCR.</div>';
-          }
-      } catch(e) {
-          adminViewOld.innerHTML = '<div style="color:var(--crimson);">Network error fetching OCR.</div>';
+          if (res.ok) oldParagraphs = pageDataToParagraphs(await res.json());
+      } catch (e) { /* reported below */ }
+      if (adminViewId !== selectEdit.viewId) return;   // another suggestion was clicked meanwhile
+
+      const newParagraphs = htmlToParagraphs(edit.suggested_text);
+      if (oldParagraphs === null) {
+          adminViewOld.innerHTML = '<p class="ac-error">Could not load the current text of this page. Try selecting the suggestion again.</p>';
+          renderDiffSide(adminViewNew, paragraphsToTokens(newParagraphs).map(tok => ({ type: 'same', tok })), 'add');
+          return;
       }
-      
-      // Suggested text is untrusted: render it through the allowlist (the old filter missed iframes and links)
-      setSafeHTML(adminViewNew, edit.suggested_text);
-      
-      // FIX 1: Force Admin Box to become an identical white padded clone of the Edit Box
-      adminViewNew.className = "rm-edit-container";
-      
-      // Force normal HTML wrapping to perfectly match the Edit Box
-      adminViewNew.style.whiteSpace = "normal";
-      adminViewNew.style.fontFamily = "";
-      adminViewNew.style.fontSize = "";
-      adminViewNew.style.lineHeight = "";
-      adminViewNew.style.color = "";
-      adminViewNew.style.textAlign = "";
-      adminViewNew.style.padding = "1.5rem";
-      adminViewNew.style.boxSizing = "border-box";
-      
-      switchAdminTab('new');
+      const ops = diffWords(paragraphsToTokens(oldParagraphs), paragraphsToTokens(newParagraphs));
+      if (!ops) {
+          renderDiffSide(adminViewOld, paragraphsToTokens(oldParagraphs).map(tok => ({ type: 'same', tok })), 'del');
+          renderDiffSide(adminViewNew, paragraphsToTokens(newParagraphs).map(tok => ({ type: 'same', tok })), 'add');
+          adminCompareSummary.textContent = 'This page is too long to mark the changed words.';
+          return;
+      }
+      if (!oldParagraphs.length) adminViewOld.innerHTML = '<p class="ac-wait">This page has no text yet (a blank page, cover or picture).</p>';
+      else renderDiffSide(adminViewOld, ops, 'del');
+      renderDiffSide(adminViewNew, ops, 'add');
+
+      const removed = ops.filter(o => o.type === 'del' && o.tok !== PARA).length;
+      const added = ops.filter(o => o.type === 'add' && o.tok !== PARA).length;
+      adminCompareSummary.innerHTML = '';
+      if (!removed && !added) {
+          adminCompareSummary.textContent = 'The words are the same. Only paragraphs or formatting differ: see Formatted Preview.';
+      } else {
+          const del = document.createElement('del'); del.className = 'diff-del'; del.textContent = `${removed} word${removed === 1 ? '' : 's'} removed`;
+          const ins = document.createElement('ins'); ins.className = 'diff-add'; ins.textContent = `${added} word${added === 1 ? '' : 's'} added`;
+          adminCompareSummary.append('Changes: ', del, ' ', ins);
+      }
   }
-  
+
   function switchAdminTab(target) {
-      tabViewImage.classList.remove('active');
-      tabViewOld.classList.remove('active');
-      tabViewNew.classList.remove('active');
+      [tabViewCompare, tabViewPreview, tabViewImage].forEach(t => t.classList.remove('active'));
       adminViewImage.style.display = 'none';
-      adminViewOld.style.display = 'none';
-      adminViewNew.style.display = 'none';
-      
+      adminCompare.style.display = 'none';
+      adminViewPreview.style.display = 'none';
       if (target === 'image') {
           tabViewImage.classList.add('active');
           adminViewImage.style.display = 'block';
-      } else if (target === 'old') {
-          tabViewOld.classList.add('active');
-          adminViewOld.style.display = 'block';
-      } else if (target === 'new') {
-          tabViewNew.classList.add('active');
-          adminViewNew.style.display = 'block';
+      } else if (target === 'preview') {
+          tabViewPreview.classList.add('active');
+          adminViewPreview.style.display = 'block';
+      } else {
+          tabViewCompare.classList.add('active');
+          adminCompare.style.display = 'flex';
       }
   }
-  
+
+  tabViewCompare.addEventListener('click', () => switchAdminTab('compare'));
+  tabViewPreview.addEventListener('click', () => switchAdminTab('preview'));
   tabViewImage.addEventListener('click', () => switchAdminTab('image'));
-  tabViewOld.addEventListener('click', () => switchAdminTab('old'));
-  tabViewNew.addEventListener('click', () => switchAdminTab('new'));
   
   async function executeResolution(action) {
       if(!activeEditData) return;
@@ -1414,8 +1564,8 @@ document.addEventListener('DOMContentLoaded', () => {
               adminToolbar.style.pointerEvents = 'none';
               adminPlaceholderText.style.display = 'block';
               adminViewImage.style.display = 'none';
-              adminViewOld.style.display = 'none';
-              adminViewNew.style.display = 'none';
+              adminCompare.style.display = 'none';
+              adminViewPreview.style.display = 'none';
               
               loadPendingEdits();
               // FIX: Refresh catalog in case the approval created a new database entry!

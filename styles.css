@@ -684,7 +684,6 @@ kbd{
     flex: 1; padding: 1.5rem; overflow-y: auto; position: relative; display: flex; justify-content: center; align-items: flex-start;
 }
 #adminViewImage { max-width: 100%; max-height: 100%; object-fit: contain; display: none; border-radius: 4px; }
-#adminViewOld, #adminViewNew { width: 100%; max-width: 680px; display: none; }
 
 /* EXCELLENT PDF UPLOAD UI */
 .admin-upload-card {
@@ -910,4 +909,105 @@ kbd{
 @media (max-width: 900px) and (orientation: landscape) {
   .rm-split-container { flex-direction: row; }
   .rm-left-pane, .rm-right-pane { flex: 1 1 0; }
+}
+/* =====================================================================
+   PAGE LOADING INDICATOR
+   While a new page is on its way, the previous picture is faded right down
+   and a moving bar with "Loading page N…" sits over it.
+   ===================================================================== */
+#leftImage, #modalImage { transition: opacity 0.15s ease; }
+.page-loader {
+  position: absolute; inset: 0; z-index: 6; pointer-events: none;
+  display: none; flex-direction: column; align-items: center; justify-content: center; gap: 0.9rem;
+}
+.is-loading > .page-loader { display: flex; }
+.page-loader-track {
+  width: min(60%, 260px); height: 4px; border-radius: 99px; overflow: hidden;
+  background: rgba(255,255,255,0.12);
+}
+.page-loader-bar {
+  width: 40%; height: 100%; border-radius: 99px; background: var(--gold-2);
+  box-shadow: 0 0 12px rgba(200,168,75,0.6);
+  animation: page-loader-slide 1.1s ease-in-out infinite;
+}
+@keyframes page-loader-slide { from { transform: translateX(-110%); } to { transform: translateX(260%); } }
+.page-loader-label {
+  font-family: 'Cinzel', serif; font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--gold-2); text-shadow: 0 1px 8px rgba(0,0,0,0.8);
+}
+#leftImageContainer.is-loading { min-height: 50vh; }
+#leftImageContainer.is-loading .lv-overlay { opacity: 0 !important; }
+@media (prefers-reduced-motion: reduce) { .page-loader-bar { animation-duration: 3s; } }
+
+/* A page with no text (blank page, cover, stamp, picture) */
+.rm-blank-note {
+  display: flex; flex-direction: column; gap: 0.5rem; padding: 1.25rem 1.5rem; margin-top: 1rem;
+  border: 1px dashed var(--parch-4); border-radius: 8px; color: var(--ink-3); line-height: 1.6;
+}
+.rm-blank-note strong { font-family: 'Playfair Display', serif; font-size: 1.15rem; color: var(--ink-2); font-weight: 600; }
+
+/* The Page / Text switch is for phones only (see below) */
+.rm-view-switch { display: none; }
+
+/* =====================================================================
+   ADMIN REVIEW: current text and suggested edit side by side
+   Removed words are red and struck through, added words are green.
+   ===================================================================== */
+.admin-compare { display: none; flex-direction: column; gap: 0.75rem; width: 100%; }
+.ac-summary { font-size: 0.85rem; color: var(--ink-3); min-height: 1.2em; }
+.ac-summary del, .ac-summary ins { margin: 0 0.15rem; }
+.ac-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.ac-col { background: #fff; border: 1px solid rgba(180,160,115,0.4); border-radius: 8px; overflow: hidden; }
+.ac-col-new { border-color: rgba(46,139,87,0.45); }
+.ac-head {
+  padding: 0.65rem 1rem; background: #f3ecdd; border-bottom: 1px solid rgba(180,160,115,0.35);
+  font-family: 'Cinzel', serif; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2);
+}
+.ac-col-new .ac-head { background: #e4f3ea; color: #1e4a35; border-bottom-color: rgba(46,139,87,0.3); }
+.ac-head span { font-family: 'Inter', sans-serif; text-transform: none; letter-spacing: 0; font-size: 0.72rem; color: var(--ink-4); }
+.ac-body { padding: 1rem 1.25rem; font-family: 'Inter', sans-serif; font-size: 1rem; line-height: 1.75; color: #1d1b16; overflow-wrap: anywhere; }
+.ac-body p { margin: 0 0 1rem; }
+.ac-body p:last-child { margin-bottom: 0; }
+.ac-wait { font-style: italic; color: var(--ink-4); }
+.ac-error { color: var(--crimson); }
+del.diff-del {
+  background: #fbdad6; color: #8a1c12; text-decoration: line-through; text-decoration-thickness: 1.5px;
+  border-radius: 3px; padding: 0 2px;
+}
+ins.diff-add { background: #cdeed9; color: #0f5132; text-decoration: none; border-radius: 3px; padding: 0 2px; }
+#adminViewPreview { width: 100%; max-width: 760px; }
+
+/* =====================================================================
+   PHONES (900px wide or less): the reader shows one side at a time, full size.
+   A row at the top holds  ‹  [ Page | Text ]  › ; swiping also turns pages.
+   ===================================================================== */
+@media (max-width: 900px) {
+  .rm-body { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr); gap: 0.4rem; padding: 0.4rem; }
+  #prevBookPage { grid-column: 1; grid-row: 1; justify-self: start; }
+  #nextBookPage { grid-column: 3; grid-row: 1; justify-self: end; }
+  .rm-nav { width: 44px; height: 44px; }
+  .rm-view-switch {
+    display: flex; grid-column: 2; grid-row: 1; justify-self: center; align-self: center;
+    padding: 3px; border-radius: 999px; background: rgba(255,255,255,0.05); border: 1px solid rgba(200,168,75,0.3);
+  }
+  .rm-view-switch button {
+    min-height: 38px; min-width: 88px; padding: 0 1.1rem; border: none; border-radius: 999px; cursor: pointer;
+    background: transparent; color: rgba(255,255,255,0.7);
+    font-family: 'Cinzel', serif; font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase;
+  }
+  .rm-view-switch button.active { background: var(--gold-2); color: #15120b; font-weight: 600; }
+  .rm-split-container { grid-column: 1 / -1; grid-row: 2; flex-direction: column; gap: 0; }
+  .reader-modal.rm-show-text .rm-left-pane { display: none; }
+  .reader-modal.rm-show-page .rm-right-pane { display: none; }
+  .rm-left-pane, .rm-right-pane { flex: 1 1 auto; min-height: 0; }
+  /* The scan fills the width and scrolls, so its text is large enough to read; pinch to zoom further */
+  .rm-left-pane { overflow: auto; align-items: flex-start; -webkit-overflow-scrolling: touch; }
+  #modalImage { width: 100%; height: auto; max-width: none; max-height: none; border-radius: 0; }
+  .rm-right-toolbar button { font-size: 0.62rem; }
+  #rmReadContainer > div { font-size: 1.02rem !important; }
+  .ac-cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 900px) and (orientation: landscape) {
+  .rm-split-container { flex-direction: column; }
+  .rm-topbar { padding: 0.35rem 0.75rem; }
 }

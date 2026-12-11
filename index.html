@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=2.1.0">
 </head>
 <body>
 <header class="topbar">
@@ -220,6 +220,11 @@
       <svg viewBox="0 0 17 17"><path d="M10.5 4L6 8.5l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     
+    <div class="rm-view-switch" role="tablist" aria-label="Show the scanned page or its text">
+      <button type="button" role="tab" data-view="page">Page</button>
+      <button type="button" role="tab" data-view="text">Text</button>
+    </div>
+
     <div class="rm-split-container">
       <div class="rm-left-pane">
         <img id="modalImage" src="" alt="Full document view">
@@ -383,10 +388,10 @@
         
         <div class="admin-main">
             <div class="admin-main-toolbar" id="adminToolbar" style="opacity: 0.5; pointer-events: none;">
-                <button class="admin-tab active" id="tabViewImage">Original Image</button>
-                <button class="admin-tab" id="tabViewOld">Current OCR</button>
-                <button class="admin-tab" id="tabViewNew" style="color: #2e8b57; border-color: rgba(95,221,157,0.4);">Suggested Edit</button>
-                
+                <button class="admin-tab active" id="tabViewCompare">Compare Text</button>
+                <button class="admin-tab" id="tabViewPreview">Formatted Preview</button>
+                <button class="admin-tab" id="tabViewImage">Original Image</button>
+
                 <div class="admin-actions">
                     <button class="admin-reject" id="btnRejectEdit">Reject</button>
                     <button class="admin-approve" id="btnApproveEdit">Approve</button>
@@ -397,8 +402,20 @@
                 <div style="color: var(--ink-5); font-style: italic; margin-top: 2rem;" id="adminPlaceholderText">Select an edit from the queue to review.</div>
                 
                 <img id="adminViewImage" src="" alt="Physical Page">
-                <div id="adminViewOld"></div>
-                <div id="adminViewNew"></div>
+                <div id="adminViewPreview" class="rm-edit-container"></div>
+                <div id="adminCompare" class="admin-compare">
+                    <div class="ac-summary" id="adminCompareSummary"></div>
+                    <div class="ac-cols">
+                        <div class="ac-col">
+                            <div class="ac-head">Current text <span>(now on the site)</span></div>
+                            <div id="adminViewOld" class="ac-body"></div>
+                        </div>
+                        <div class="ac-col ac-col-new">
+                            <div class="ac-head">Suggested edit <span>(after approval)</span></div>
+                            <div id="adminViewNew" class="ac-body"></div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -422,7 +439,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.0.0"></script>
+<script src="app.js?v=2.1.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">

@@ -157,14 +157,23 @@ DUMMY_HASH = pwd_context.hash(secrets.token_hex(16))  # keeps unknown usernames 
 
 # --- Login throttling (in memory) ---
 LOGIN_LOCK_SECONDS = 15 * 60
-LOGIN_LIMIT_PER_CLIENT = 5     # wrong passwords for one username from one address
+LOGIN_LIMIT_PER_CLIENT = 5     # wrong logins from one address, whatever usernames it tries
 LOGIN_LIMIT_PER_USERNAME = 20  # wrong passwords for one username from all addresses
 login_failures = {}            # key -> {"count": int, "first": float, "locked_until": float}
 login_failures_lock = threading.Lock()
 
 def _login_keys(ip: str, username: str):
+    # The address key ignores the username: trying other names from the same device does not
+    # reset the count, and once it is locked, that device cannot log in as anyone until it ends.
     name = (username or "").strip().lower()
-    return [(("client", ip, name), LOGIN_LIMIT_PER_CLIENT), (("user", name), LOGIN_LIMIT_PER_USERNAME)]
+    return [(("client", ip), LOGIN_LIMIT_PER_CLIENT), (("user", name), LOGIN_LIMIT_PER_USERNAME)]
+
+def _login_attempts_left(keys) -> int:
+    """Wrong attempts this address may still make before it is locked."""
+    key, limit = keys[0]
+    with login_failures_lock:
+        rec = login_failures.get(key)
+        return limit - (rec["count"] if rec else 0)
 
 def _login_seconds_locked(keys, now):
     with login_failures_lock:
@@ -211,7 +220,17 @@ def page_rows(cursor, book_id: str, page_number, columns: str = "word, left, top
     return rows
 
 def page_exists(cursor, book_id: str, page_number) -> bool:
-    return bool(page_rows(cursor, book_id, page_number, columns="1", order="LIMIT 1"))
+    """True if the page has text, or is a scanned page without any (see page_image_exists)."""
+    return bool(page_rows(cursor, book_id, page_number, columns="1", order="LIMIT 1")) or page_image_exists(book_id, page_number)
+
+def page_image_exists(book_id: str, page_number) -> bool:
+    """A page can be scanned but have no text: a blank cover, a stamp or a picture gives OCR no words,
+    so it has no rows in "archives". Its scan still exists and readers should be able to open it."""
+    try:
+        number = int(str(page_number).strip())
+        return number > 0 and os.path.isfile(os.path.join(book_image_dir(book_id), f"page_{number}.jpg"))
+    except (ValueError, TypeError):
+        return False
 
 # --- Approved corrections ---
 # A corrected page is one row at (0, 0, 0, 0) in "archives" holding its plain text (for search),
@@ -578,9 +597,15 @@ async def websocket_endpoint(websocket: WebSocket):
 def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
     now = time.time()
     keys = _login_keys(request.client.host if request.client else "unknown", req.username)
+
+    def locked_response(wait: int):
+        # retry_after lets the page count down to the second; Retry-After is the standard header
+        return JSONResponse(status_code=429, headers={"Retry-After": str(wait)}, content={
+            "detail": f"Too many failed attempts. Try again in {wait // 60 + 1} minutes.", "retry_after": wait})
+
     wait = _login_seconds_locked(keys, now)
     if wait:
-        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait // 60 + 1} minutes.")
+        return locked_response(wait)
 
     conn = get_db_connection()
     try:
@@ -592,7 +617,12 @@ def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
         if not row or not valid:
             _record_login_failure(keys, now)
             audit("login_failed", username=req.username, ip=keys[0][0][1])
-            raise HTTPException(status_code=401, detail="Incorrect username or password")
+            wait = _login_seconds_locked(keys, now)
+            if wait:  # this attempt used up the last one
+                return locked_response(wait)
+            left = _login_attempts_left(keys)
+            return JSONResponse(status_code=401, content={
+                "detail": "Incorrect username or password.", "attempts_left": left})
         _clear_login_failures(keys)
         audit("login", username=req.username, ip=keys[0][0][1])
 
@@ -1358,6 +1388,16 @@ def search_archives(request: Request, query: str = "", book_id: str = "all", pag
             """
             cursor.execute(sql_page_only, [f"page_number : {fts_phrase(clean_page)}"] + filter_params)
             rows = cursor.fetchall()
+            # Scanned pages with no text (blank covers, stamps, pictures) have no rows, but they are
+            # still pages of the book: list them too, with no words, so "page 1" always finds page 1.
+            if clean_page.isdigit() and int(clean_page) > 0:
+                page_no = str(int(clean_page))
+                with_text = {r[0] for r in rows}
+                books = [clean_book] if clean_book != "all" else get_all_books()["books"]
+                blank = [(b, page_no, "", -1, -1, -1, -1) for b in books
+                         if b not in with_text and page_image_exists(b, page_no)]
+                if blank:
+                    rows = sorted(list(rows) + blank, key=lambda r: r[0])  # stable: each book's rows keep their order
 
         # 3. Format Results
         for row in rows:
@@ -1445,8 +1485,10 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
     if page_data is None:
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
     if len(page_data) == 0:
+        if page_image_exists(book_id, page_int):
+            return []  # a real page whose scan has no recognisable text; the reader says so
         return JSONResponse(status_code=404, content={"error": "Page not found"})
-        
+
     return page_data
 
 # ==========================================
