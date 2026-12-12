@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.5.0">
+<link rel="stylesheet" href="styles.css?v=2.6.0">
 </head>
 <body>
 <header class="topbar">
@@ -132,6 +132,10 @@
             Search
           </span>
         </button>
+      </div>
+      <div class="guest-note" id="guestNote" hidden>
+        <span id="guestNoteText"></span>
+        <button type="button" class="guest-note-btn" id="guestNoteLogin">Log in for unlimited searching</button>
       </div>
       <div class="status-row">
         <div id="loadingMsg"><div class="spn"></div>Searching archives…</div>
@@ -583,6 +587,20 @@
             </div>
             <div id="userList" class="au-list"><div class="au-empty">Loading…</div></div>
         </div>
+        <div class="au-card">
+            <div class="au-card-head">
+                <div>
+                    <div class="au-title">Search limits for visitors without an account</div>
+                    <div class="au-sub">Counted per browser, so people sharing campus Wi-Fi each get their own allowance. Repeating a search, paging through results and reading are free. Logged-in readers have no limit. Use 0 for no limit.</div>
+                </div>
+            </div>
+            <div class="au-settings">
+                <label class="au-set">Free searches per browser per day<input type="number" id="setGuestDaily" min="0" max="100000" class="au-code"></label>
+                <label class="au-set">Safety cap per internet address per day<input type="number" id="setIpDaily" min="0" max="10000000" class="au-code"></label>
+                <button class="au-btn au-approve" id="btnSaveSettings">Save Limits</button>
+                <span class="au-note" id="settingsNote"></span>
+            </div>
+        </div>
     </div>
 
     <!-- SECTION 2: REVIEW SUGGESTED EDITS (Visible by default) -->
@@ -647,7 +665,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.5.0"></script>
+<script src="app.js?v=2.6.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">

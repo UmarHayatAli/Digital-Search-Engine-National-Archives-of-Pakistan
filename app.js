@@ -252,14 +252,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // NEW: Pass all three parameters to the backend
     let fetchUrl = `${API_BASE_URL}/search?query=${encodeURIComponent(query)}&book_id=${encodeURIComponent(bookId)}&page=${encodeURIComponent(pageNum)}`;
     
-    fetch(fetchUrl, {
-        headers: { 'ngrok-skip-browser-warning': 'true' }
-    })
+    searchHeaders().then(headers => fetch(fetchUrl, { headers }))
       .then(async r=>{
+        updateGuestNote(r);
         if(!r.ok) {
           // The server said why (search failed, too many searches): show that instead of "cannot connect"
           const body = await r.json().catch(() => ({}));
-          throw new Error(body.error || body.detail || `The search could not be completed (error ${r.status}). Please try again.`);
+          const err = new Error(body.error || body.detail || `The search could not be completed (error ${r.status}). Please try again.`);
+          err.limit = body.limit;
+          throw err;
         }
         return r.json();
       })
@@ -282,11 +283,54 @@ document.addEventListener('DOMContentLoaded', () => {
         emptyState.textContent = (err instanceof TypeError || !err || !err.message)
             ? 'Cannot connect to the archive server. Please try again later.'
             : err.message;
+        if (err && (err.limit === 'guest_daily' || err.limit === 'ip_daily') && window.openAccount) {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'guest-limit-btn'; b.textContent = 'Log In or Create a Free Account';
+            b.addEventListener('click', () => window.openAccount('login', { lead: 'Log in (or create a free account) for unlimited searching.', afterLogin: () => executeSearch(query, savedIdx) }));
+            emptyState.append(document.createElement('br'), b);
+        }
         emptyState.style.display='block';
       })
       .finally(()=>{ searchBtn.disabled=false; loadingMsg.style.display='none'; });
   }
   
+
+  // ---------------- DAILY SEARCH LIMIT FOR VISITORS WITHOUT AN ACCOUNT ----------------
+  // Each browser gets a signed visitor ID from the server, so its searches are counted on their own.
+  let visitorPromise = null;
+  function getVisitorId() {
+      const saved = localStorage.getItem('visitorId');
+      if (saved) return Promise.resolve(saved);
+      if (!visitorPromise) {
+          visitorPromise = fetch(`${API_BASE_URL}/api/visitor`, { headers: NGROK_HEADERS })
+              .then(r => r.ok ? r.json() : null)
+              .then(d => { if (d && d.visitor) localStorage.setItem('visitorId', d.visitor); return d ? d.visitor : null; })
+              .catch(() => null)
+              .finally(() => { visitorPromise = null; });
+      }
+      return visitorPromise;
+  }
+  async function searchHeaders() {
+      const headers = { ...NGROK_HEADERS };
+      if (window.isLoggedIn && window.isLoggedIn()) return window.userHeaders();
+      const vid = await getVisitorId();
+      if (vid) headers['X-Visitor'] = vid;
+      return headers;
+  }
+  const guestNote = document.getElementById('guestNote');
+  function updateGuestNote(res) {
+      const left = res && res.headers.get('X-Searches-Left');
+      if (left === null || left === undefined || (window.isLoggedIn && window.isLoggedIn())) { guestNote.hidden = true; return; }
+      const n = parseInt(left, 10);
+      document.getElementById('guestNoteText').textContent = n > 0 ? `${n} free search${n === 1 ? '' : 'es'} left today.` : 'No free searches left today.';
+      guestNote.classList.toggle('guest-note-low', n <= 5);
+      guestNote.hidden = false;
+  }
+  document.getElementById('guestNoteLogin').addEventListener('click', () => {
+      if (window.openAccount) window.openAccount('login', { lead: 'Log in (or create a free account) for unlimited searching.' });
+  });
+  getVisitorId();
+
   function renderPage(idx){
     const pd=pageGroups[idx];
     if(!pd||!pd.length) return;
@@ -837,7 +881,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('closeDownloadsBtn').addEventListener('click', closeDownloads);
   downloadsModal.addEventListener('click', e => { if (e.target === downloadsModal) closeDownloads(); });
   dlFilter.addEventListener('input', filterDlList);
-  window.onAccountChange = () => { if (typeof updateDlCount === 'function' && dlList) updateDlCount(); };
+  window.onAccountChange = () => {
+      if (typeof updateDlCount === 'function' && dlList) updateDlCount();
+      const gn = document.getElementById('guestNote'); if (gn && isLoggedIn()) gn.hidden = true;
+  };
   window.addEventListener('user-session-ended', () => { localStorage.removeItem('userToken'); localStorage.removeItem('userProfile'); updateAccountButton(); });
 
   // One book after another: the server builds each PDF (fast if it was built before)
@@ -1732,7 +1779,7 @@ document.addEventListener('DOMContentLoaded', () => {
       adminReviewSection.style.display = 'none';
       adminManageSection.style.display = 'none';
       adminUsersSection.style.display = 'flex';
-      loadResetRequests(); loadUsers();
+      loadResetRequests(); loadUsers(); loadSettings();
   });
   document.getElementById('btnRefreshResets').addEventListener('click', () => { loadResetRequests(); loadUsers(); });
 
@@ -1824,6 +1871,23 @@ document.addEventListener('DOMContentLoaded', () => {
       }
   }
   userFilter.addEventListener('input', renderUsers);
+  async function loadSettings() {
+      try {
+          const d = await adminJson('/admin/settings');
+          document.getElementById('setGuestDaily').value = d.guest_daily_searches;
+          document.getElementById('setIpDaily').value = d.ip_daily_searches;
+      } catch (e) { /* shown as empty boxes */ }
+  }
+  document.getElementById('btnSaveSettings').addEventListener('click', async () => {
+      const note = document.getElementById('settingsNote');
+      const g = parseInt(document.getElementById('setGuestDaily').value, 10), i = parseInt(document.getElementById('setIpDaily').value, 10);
+      if (!(g >= 0) || !(i >= 0)) { note.textContent = 'Enter whole numbers (0 means no limit).'; return; }
+      try {
+          await adminJson('/admin/settings', { method: 'POST', body: JSON.stringify({ guest_daily_searches: g, ip_daily_searches: i }) });
+          note.textContent = 'Saved. New limits apply at once.';
+      } catch (e) { note.textContent = e.message; }
+  });
+
 
   const adminQueueList = document.getElementById('adminQueueList');
   const adminToolbar = document.getElementById('adminToolbar');

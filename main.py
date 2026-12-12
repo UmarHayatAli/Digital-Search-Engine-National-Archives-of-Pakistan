@@ -418,6 +418,9 @@ def init_admin_db():
                 decided_by TEXT
             )
         ''')
+        # Settings the admin can change in the portal (search limits for visitors without an account)
+        cursor.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+
         # A reader's personal library
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS bookmarks (
@@ -564,6 +567,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Searches-Left", "X-Search-Limit"],
     max_age=86400,  # browsers remember the cross-site permission check for a day (each check costs ~0.6 s via ngrok)
 )
 app.add_middleware(SecurityHeaders)
@@ -2058,14 +2062,107 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
         conn.close()
 
 page_text_limiter = RateLimiter(180, 60)      # the reader also prefetches neighbouring pages
-search_limiter = RateLimiter(30, 60)
+search_limiter = RateLimiter(30, 60)          # per reader or browser
+search_ip_limiter = RateLimiter(600, 60)      # per address (a whole campus can share one)
 suggestion_limiter = RateLimiter(10, 600)
 download_limiter = RateLimiter(300, 3600)  # books per address per hour (a whole campus can share one address)
 MAX_PENDING_SUGGESTIONS = 1000
 
+# =====================================================================
+# SEARCH LIMIT FOR VISITORS WITHOUT AN ACCOUNT
+# Counted per browser (a signed visitor ID the page keeps), so students sharing campus Wi-Fi each have
+# their own allowance. A large per-address cap only stops scripts copying the archive. Repeating the
+# same search, paging through its results and reading are free. Logged-in readers are not limited.
+# Counts live in memory and start again each day (and when the server restarts).
+# =====================================================================
+SETTING_DEFAULTS = {"guest_daily_searches": 20, "ip_daily_searches": 1000}
+_settings_cache = {}
+_settings_lock = threading.Lock()
+
+def get_setting_int(key: str) -> int:
+    with _settings_lock:
+        if key in _settings_cache:
+            return _settings_cache[key]
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    finally:
+        conn.close()
+    value = int(row[0]) if row and str(row[0]).isdigit() else SETTING_DEFAULTS[key]
+    with _settings_lock:
+        _settings_cache[key] = value
+    return value
+
+class SettingsPayload(BaseModel):
+    guest_daily_searches: int = Field(ge=0, le=100000)
+    ip_daily_searches: int = Field(ge=0, le=10000000)
+
+@app.get("/admin/settings")
+def get_settings(admin: str = Depends(get_current_admin)):
+    return {k: get_setting_int(k) for k in SETTING_DEFAULTS}
+
+@app.post("/admin/settings")
+def save_settings(payload: SettingsPayload, admin: str = Depends(get_current_admin)):
+    values = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.executemany("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                             [(k, str(v)) for k, v in values.items()])
+    finally:
+        conn.close()
+    with _settings_lock:
+        _settings_cache.clear()
+    audit("settings_changed", username=admin, **values)
+    return values
+
+@app.get("/api/visitor")
+def new_visitor_id():
+    """A signed ID for this browser, so its daily searches can be counted on their own."""
+    return {"visitor": jwt.encode({"typ": "visitor", "vid": uuid.uuid4().hex}, SECRET_KEY, algorithm=ALGORITHM)}
+
+def _visitor_id(request: Request):
+    token = request.headers.get("x-visitor", "")
+    if not token or len(token) > 500:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"verify_exp": False})
+    except JWTError:
+        return None
+    return payload.get("vid") if payload.get("typ") == "visitor" else None
+
+_guest_searches = {"day": None, "visitors": {}, "ips": collections.Counter()}
+_guest_searches_lock = threading.Lock()
+
+def guest_search_check(visitor, ip: str, key) -> tuple:
+    """(allowed, searches_left or None, which_limit). A search already made today is free to repeat."""
+    guest_limit, ip_limit = get_setting_int("guest_daily_searches"), get_setting_int("ip_daily_searches")
+    today = datetime.now().strftime("%Y-%m-%d")   # the server's day (Pakistan time on the lab PC)
+    with _guest_searches_lock:
+        state = _guest_searches
+        if state["day"] != today or len(state["visitors"]) > 200000:
+            state.update(day=today, visitors={}, ips=collections.Counter())
+        seen = state["visitors"].setdefault(visitor, set()) if visitor else None
+        if seen is not None and key in seen:
+            return True, (max(0, guest_limit - len(seen)) if guest_limit else None), None
+        if ip_limit and state["ips"][ip] >= ip_limit:
+            return False, 0, "ip"
+        if seen is not None and guest_limit and len(seen) >= guest_limit:
+            return False, 0, "guest"
+        state["ips"][ip] += 1
+        if seen is None:
+            return True, None, None
+        seen.add(key)
+        return True, (guest_limit - len(seen) if guest_limit else None), None
+
 @app.get("/search")
-def search_archives(request: Request, query: str = "", book_id: str = "all", page: str = ""):
-    if not search_limiter.allow(client_ip(request)):
+def search_archives(request: Request, response: Response, query: str = "", book_id: str = "all", page: str = "",
+                    user=Depends(get_optional_user)):
+    ip = client_ip(request)
+    visitor = None if user else _visitor_id(request)
+    # Per minute: per reader / browser (a campus shares one address), plus a high cap per address
+    who = f"user:{user['id']}" if user else (f"visitor:{visitor}" if visitor else f"ip:{ip}")
+    if not search_limiter.allow(who) or not search_ip_limiter.allow(ip):
         return JSONResponse(status_code=429, content={"error": "Too many searches. Please wait a minute and try again."})
     query, book_id, page = query[:300], book_id[:300], page[:20]  # nobody needs a longer query
     # Punctuation becomes a space (not deleted), so "1947-48" searches "1947 48" as the index stores it
@@ -2076,6 +2173,19 @@ def search_archives(request: Request, query: str = "", book_id: str = "all", pag
     # If absolutely nothing is provided, return empty
     if not clean_query and not clean_page:
         return []
+
+    if not user:
+        allowed, left, which = guest_search_check(visitor, ip, (clean_query.lower(), clean_book, clean_page))
+        if not allowed:
+            limit = get_setting_int("guest_daily_searches")
+            text = (f"You have used today's {limit} free searches. Log in or create a free account to keep searching. "
+                    "Reading the books you found is still open." if which == "guest" else
+                    "This network has made too many searches today. Log in to keep searching.")
+            return JSONResponse(status_code=429, headers={"X-Searches-Left": "0"},
+                                content={"error": text, "limit": "guest_daily" if which == "guest" else "ip_daily"})
+        if left is not None:
+            response.headers["X-Searches-Left"] = str(left)
+            response.headers["X-Search-Limit"] = str(get_setting_int("guest_daily_searches"))
 
     results = []
     conn = None

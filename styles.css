@@ -1418,3 +1418,13 @@ ins.diff-add { background: #cdeed9; color: #0f5132; text-decoration: none; borde
 #downloadsModal { z-index: 940; }
 #libraryModal { z-index: 945; }
 #accountModal { z-index: 960; }
+
+/* ---------- Daily search limit for visitors without an account ---------- */
+.guest-note { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.4rem 0.8rem; margin: 0.45rem auto 0; font-size: 0.78rem; color: var(--text-muted, #8a8f98); }
+.guest-note[hidden] { display: none; }
+.guest-note-low #guestNoteText { color: #d98b3a; font-weight: 600; }
+.guest-note-btn, .guest-limit-btn { background: none; border: none; padding: 0.2rem 0; color: var(--gold, #b8922e); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.guest-limit-btn { font-style: normal; margin-top: 0.7rem; padding: 0.55rem 1.1rem; border-radius: 6px; text-decoration: none; color: #fff; background: var(--gold, #b8922e); }
+.au-settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.8rem 1.2rem; }
+.au-set { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.76rem; color: rgba(255,255,255,0.7); }
+.au-settings .au-note { flex-basis: 100%; }
