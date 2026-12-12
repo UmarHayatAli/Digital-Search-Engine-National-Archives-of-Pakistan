@@ -493,7 +493,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cb) cb();
   }
 
-  openAccountBtn.addEventListener('click', () => openAccount());
+  openAccountBtn.addEventListener('click', () => (isLoggedIn() && window.openLibrary) ? window.openLibrary() : openAccount());
   acEl('closeAccountBtn').addEventListener('click', closeAccount);
   accountModal.addEventListener('click', e => {
       if (e.target === accountModal) closeAccount();
@@ -952,6 +952,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('keydown', e => {
     if(aboutModal.classList.contains('open')){ if(e.key==='Escape') aboutModal.classList.remove('open'); return; }
     if(accountModal.classList.contains('open')){ if(e.key==='Escape') closeAccount(); return; }
+    if(libraryModal.classList.contains('open')){ if(e.key==='Escape') closeLibrary(); return; }
     if(downloadsModal.classList.contains('open')){ if(e.key==='Escape') closeDownloads(); return; }
     if(!readerModal.classList.contains('open')) return;
     
@@ -967,6 +968,243 @@ document.addEventListener('DOMContentLoaded', () => {
     if(e.key==='ArrowRight') turnBookPage(1);
   });
   
+
+  // ---------------- MY LIBRARY ----------------
+  // Bookmarks (pages), Read Later (books), Continue Reading (saved automatically while reading) and
+  // the reader's own suggestions. Kept on the server, so they follow the reader to any device.
+  const libraryModal = document.getElementById('libraryModal');
+  const libBody = document.getElementById('libBody');
+  const btnBookmark = document.getElementById('btnBookmark');
+  const btnReadLater = document.getElementById('btnReadLater');
+  let library = null, libTab = 'continue', readerNow = { bookId: null, page: null };
+  const bookTitle = b => String(b).replace(/_/g, ' ');
+
+  async function loadLibrary() {
+      if (!isLoggedIn()) { library = null; updateReaderButtons(); return null; }
+      try {
+          library = await accountApi('/api/library', { auth: true });
+      } catch (e) {
+          if (e.status === 401 || e.status === 403) library = null;
+      }
+      updateReaderButtons();
+      return library;
+  }
+  function isBookmarked(b, p) { return !!(library && library.bookmarks.some(x => x.book_id === b && x.page_number === p)); }
+  function isReadLater(b) { return !!(library && library.read_later.some(x => x.book_id === b)); }
+  function updateReaderButtons() {
+      const { bookId, page } = readerNow;
+      const bm = !!bookId && isBookmarked(bookId, page), rl = !!bookId && isReadLater(bookId);
+      btnBookmark.classList.toggle('on', bm); btnBookmark.setAttribute('aria-pressed', bm);
+      btnBookmark.querySelector('.rm-act-label').textContent = bm ? 'Bookmarked' : 'Bookmark Page';
+      btnBookmark.title = bm ? 'Remove the bookmark from this page' : 'Bookmark this page';
+      btnReadLater.classList.toggle('on', rl); btnReadLater.setAttribute('aria-pressed', rl);
+      btnReadLater.querySelector('.rm-act-label').textContent = rl ? 'In Read Later' : 'Read Later';
+      btnReadLater.title = rl ? 'Remove this book from Read Later' : 'Save this book to read later';
+  }
+
+  // Called by the reader for every page it shows. A page is saved once the reader stays on it for
+  // 1.5 s, or at once when the reader is closed.
+  let progressTimer = null, progressPending = null, progressSaving = Promise.resolve();
+  function saveProgressNow() {
+      clearTimeout(progressTimer);
+      const p = progressPending; progressPending = null;
+      if (!p || !isLoggedIn()) return progressSaving;
+      if (library) library.continue_reading = [{ book_id: p.bookId, page_number: p.page, updated_at: Math.floor(Date.now() / 1000) },
+                                               ...library.continue_reading.filter(x => x.book_id !== p.bookId)];
+      progressSaving = accountApi('/api/library/progress', { method: 'POST', auth: true, body: { book_id: p.bookId, page_number: p.page } }).catch(() => {});
+      return progressSaving;
+  }
+  window.onReaderPage = (bookId, page) => {
+      readerNow = { bookId, page: Number(page) };
+      updateReaderButtons();
+      clearTimeout(progressTimer);
+      if (!isLoggedIn() || !bookId) { progressPending = null; return; }
+      progressPending = { bookId, page: Number(page) };
+      progressTimer = setTimeout(saveProgressNow, 1500);
+  };
+  new MutationObserver(() => { if (!readerModal.classList.contains('open')) saveProgressNow(); })
+      .observe(readerModal, { attributes: true, attributeFilter: ['class'] });
+
+  function needLogin(reason, then) {
+      openAccount('login', { lead: reason, afterLogin: () => loadLibrary().then(then) });
+  }
+  async function toggleBookmark() {
+      const { bookId, page } = readerNow; if (!bookId) return;
+      if (!isLoggedIn()) return needLogin('Log in (or create a free account) to bookmark pages and keep your own library.', toggleBookmark);
+      const on = isBookmarked(bookId, page);
+      btnBookmark.disabled = true;
+      try {
+          await accountApi('/api/library/bookmarks', { method: on ? 'DELETE' : 'POST', auth: true, body: { book_id: bookId, page_number: page } });
+          if (!library) await loadLibrary();
+          else if (on) library.bookmarks = library.bookmarks.filter(x => !(x.book_id === bookId && x.page_number === page));
+          else library.bookmarks.unshift({ book_id: bookId, page_number: page, note: '', created_at: Math.floor(Date.now() / 1000) });
+          showToast(on ? 'Bookmark removed.' : `Page ${page} bookmarked. Find it in My Library.`);
+      } catch (e) { showToast(e.message); }
+      finally { btnBookmark.disabled = false; updateReaderButtons(); }
+  }
+  async function toggleReadLater() {
+      const { bookId } = readerNow; if (!bookId) return;
+      if (!isLoggedIn()) return needLogin('Log in (or create a free account) to save books to read later.', toggleReadLater);
+      const on = isReadLater(bookId);
+      btnReadLater.disabled = true;
+      try {
+          await accountApi('/api/library/read-later', { method: on ? 'DELETE' : 'POST', auth: true, body: { book_id: bookId } });
+          if (!library) await loadLibrary();
+          else if (on) library.read_later = library.read_later.filter(x => x.book_id !== bookId);
+          else library.read_later.unshift({ book_id: bookId, added_at: Math.floor(Date.now() / 1000) });
+          showToast(on ? 'Removed from Read Later.' : 'Saved to Read Later.');
+      } catch (e) { showToast(e.message); }
+      finally { btnReadLater.disabled = false; updateReaderButtons(); }
+  }
+  btnBookmark.addEventListener('click', toggleBookmark);
+  btnReadLater.addEventListener('click', toggleReadLater);
+
+  // --- the library window
+  function libAgo(sec) {
+      const d = Math.max(0, Date.now() / 1000 - sec);
+      if (d < 60) return 'just now';
+      if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+      if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+      if (d < 7 * 86400) return `${Math.floor(d / 86400)} day${d < 2 * 86400 ? '' : 's'} ago`;
+      return new Date(sec * 1000).toLocaleDateString();
+  }
+  function libEl(tag, cls, text) { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; }
+  function openInReader(bookId, page) {
+      closeLibrary();
+      openModal(pageImageUrl(bookId, page || 1));
+  }
+  async function libRemove(path, body, after) {
+      try { await accountApi(path, { method: 'DELETE', auth: true, body }); after(); renderLibrary(); updateReaderButtons(); }
+      catch (e) { showToast(e.message); }
+  }
+  function libItem({ title, meta, primary, onOpen, onRemove, removeLabel, extra }) {
+      const row = libEl('div', 'lib-item');
+      const main = libEl('div', 'lib-main');
+      const t = libEl('button', 'lib-book', title); t.type = 'button'; t.addEventListener('click', onOpen);
+      main.append(t, libEl('div', 'lib-meta', meta));
+      if (extra) main.append(extra);
+      const act = libEl('div', 'lib-actions');
+      const open = libEl('button', 'lib-open', primary); open.type = 'button'; open.addEventListener('click', onOpen);
+      act.append(open);
+      if (onRemove) {
+          const rm = libEl('button', 'lib-remove', '\u2715'); rm.type = 'button';
+          rm.title = removeLabel; rm.setAttribute('aria-label', `${removeLabel}: ${title}`);
+          rm.addEventListener('click', onRemove); act.append(rm);
+      }
+      row.append(main, act);
+      return row;
+  }
+  function noteEditor(bm) {
+      const wrap = libEl('div', 'lib-note');
+      const show = () => {
+          wrap.innerHTML = '';
+          if (bm.note) wrap.append(libEl('span', 'lib-note-text', `\u201c${bm.note}\u201d`));
+          const edit = libEl('button', 'lib-note-btn', bm.note ? 'Edit note' : '+ Add a note'); edit.type = 'button';
+          edit.addEventListener('click', () => {
+              wrap.innerHTML = '';
+              const inp = libEl('input', 'lib-note-input'); inp.value = bm.note; inp.maxLength = 500; inp.placeholder = 'Why this page matters…';
+              inp.setAttribute('aria-label', 'Bookmark note');
+              const save = libEl('button', 'lib-note-btn', 'Save'); save.type = 'button';
+              const go = async () => {
+                  try {
+                      const r = await accountApi('/api/library/bookmarks', { method: 'POST', auth: true, body: { book_id: bm.book_id, page_number: bm.page_number, note: inp.value } });
+                      bm.note = r.note; show();
+                  } catch (e) { showToast(e.message); }
+              };
+              save.addEventListener('click', go);
+              inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(); if (e.key === 'Escape') { e.stopPropagation(); show(); } });
+              wrap.append(inp, save); inp.focus();
+          });
+          wrap.append(edit);
+      };
+      show();
+      return wrap;
+  }
+  const SUG_STATUS = { pending: ['Waiting for review', 'wait'], approved: ['Approved', 'ok'], rejected: ['Not approved', 'no'], superseded: ['Replaced by another correction', 'no'] };
+  function renderLibrary() {
+      if (!library) { libBody.innerHTML = ''; libBody.append(libEl('div', 'lib-empty', 'Could not load your library. Please try again.')); return; }
+      const counts = { continue: library.continue_reading.length, bookmarks: library.bookmarks.length, later: library.read_later.length, suggestions: library.suggestions.length };
+      for (const k in counts) document.getElementById('libN' + k).textContent = counts[k] || '';
+      libraryModal.querySelectorAll('.lib-tab').forEach(t => { const on = t.dataset.tab === libTab; t.classList.toggle('active', on); t.setAttribute('aria-selected', on); });
+      libBody.innerHTML = '';
+      const list = libEl('div', 'lib-list');
+      const empty = text => { libBody.append(libEl('div', 'lib-empty', text)); };
+      if (libTab === 'continue') {
+          if (!counts.continue) return empty('Books you open in the reader appear here, at the page where you stopped.');
+          library.continue_reading.forEach(x => list.append(libItem({
+              title: bookTitle(x.book_id), meta: `Page ${x.page_number} \u00b7 read ${libAgo(x.updated_at)}`, primary: 'Continue',
+              onOpen: () => openInReader(x.book_id, x.page_number), removeLabel: 'Remove from Continue Reading',
+              onRemove: () => libRemove('/api/library/progress', { book_id: x.book_id }, () => { library.continue_reading = library.continue_reading.filter(y => y.book_id !== x.book_id); })
+          })));
+      } else if (libTab === 'bookmarks') {
+          if (!counts.bookmarks) return empty('No bookmarks yet. In the reader, press \u201cBookmark Page\u201d to keep a page here.');
+          library.bookmarks.forEach(x => list.append(libItem({
+              title: bookTitle(x.book_id), meta: `Page ${x.page_number} \u00b7 saved ${libAgo(x.created_at)}`, primary: 'Open Page',
+              onOpen: () => openInReader(x.book_id, x.page_number), removeLabel: 'Remove bookmark', extra: noteEditor(x),
+              onRemove: () => libRemove('/api/library/bookmarks', { book_id: x.book_id, page_number: x.page_number }, () => { library.bookmarks = library.bookmarks.filter(y => y !== x); })
+          })));
+      } else if (libTab === 'later') {
+          if (!counts.later) return empty('Nothing saved yet. In the reader, press \u201cRead Later\u201d to keep a book here.');
+          library.read_later.forEach(x => {
+              const prog = library.continue_reading.find(y => y.book_id === x.book_id);
+              list.append(libItem({
+                  title: bookTitle(x.book_id), meta: `Saved ${libAgo(x.added_at)}${prog ? ` \u00b7 you reached page ${prog.page_number}` : ''}`,
+                  primary: prog ? 'Continue' : 'Start Reading', onOpen: () => openInReader(x.book_id, prog ? prog.page_number : 1), removeLabel: 'Remove from Read Later',
+                  onRemove: () => libRemove('/api/library/read-later', { book_id: x.book_id }, () => { library.read_later = library.read_later.filter(y => y !== x); })
+              }));
+          });
+      } else {
+          if (!counts.suggestions) return empty('Corrections you suggest while logged in appear here, with whether the admin approved them.');
+          library.suggestions.forEach(x => {
+              const [label, cls] = SUG_STATUS[x.status] || [x.status, 'wait'];
+              const chip = libEl('span', `lib-chip ${cls}`, label);
+              const sent = x.sent_at ? new Date(String(x.sent_at).replace(' ', 'T') + 'Z') : null;
+              list.append(libItem({
+                  title: bookTitle(x.book_id), meta: `Page ${x.page_number}${sent && !isNaN(sent) ? ` \u00b7 sent ${sent.toLocaleDateString()}` : ''}`,
+                  primary: 'Open Page', onOpen: () => openInReader(x.book_id, Number(x.page_number)), extra: chip
+              }));
+          });
+      }
+      libBody.append(list);
+  }
+  async function openLibrary(tab) {
+      if (!isLoggedIn()) return openAccount('login', { lead: 'Log in to open your library.', afterLogin: () => openLibrary(tab) });
+      if (tab) libTab = tab;
+      const p = getProfile();
+      document.getElementById('libTitle').textContent = p.username;
+      document.getElementById('libEmail').textContent = p.email;
+      document.getElementById('libAvatar').textContent = (p.username || '?').trim().charAt(0).toUpperCase();
+      libraryModal.classList.add('open');
+      if (library) renderLibrary(); else libBody.innerHTML = '<div class="lib-empty">Loading your library…</div>';
+      await saveProgressNow();   // the page just read is saved before the list is fetched
+      await loadLibrary();
+      if (libraryModal.classList.contains('open')) renderLibrary();
+  }
+  function closeLibrary() { libraryModal.classList.remove('open'); }
+  window.openLibrary = openLibrary; window.closeLibrary = closeLibrary;
+  libraryModal.querySelectorAll('.lib-tab').forEach(t => t.addEventListener('click', () => { libTab = t.dataset.tab; renderLibrary(); }));
+  document.getElementById('closeLibraryBtn').addEventListener('click', closeLibrary);
+  libraryModal.addEventListener('click', e => { if (e.target === libraryModal) closeLibrary(); });
+  document.getElementById('libSettingsBtn').addEventListener('click', () => { closeLibrary(); openAccount('profile'); });
+  document.getElementById('acOpenLibrary').addEventListener('click', () => { closeAccount(); openLibrary(); });
+
+  // Load the library whenever someone logs in or out
+  let libFor = null;
+  const prevAccountChange = window.onAccountChange;
+  window.onAccountChange = () => {
+      if (typeof prevAccountChange === 'function') prevAccountChange();
+      const p = getProfile(), key = isLoggedIn() && p ? p.id : null;
+      if (key !== libFor) {
+          libFor = key; library = null;
+          if (key) {
+              loadLibrary();
+              // Logged in while reading: remember this page now, not only after the next page turn
+              if (readerModal.classList.contains('open') && readerNow.bookId) window.onReaderPage(readerNow.bookId, readerNow.page);
+          } else updateReaderButtons();
+      }
+  };
+  window.onAccountChange();
+
   function openModal(url){
     const { bookId, page } = parseReaderUrl(url);
     if (!page) return;
@@ -978,6 +1216,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     modalCaption.textContent = `PAGE ${page}`;
     modalDocTitle.textContent = bookId || 'Document Reader';
+    if (window.onReaderPage) window.onReaderPage(bookId, page);
     cancelUnwantedDownloads(bookId, page);
 
     // Fade the previous picture right down under a loading bar. The new picture is only shown once

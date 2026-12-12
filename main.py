@@ -418,6 +418,26 @@ def init_admin_db():
                 decided_by TEXT
             )
         ''')
+        # A reader's personal library
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                user_id INTEGER NOT NULL, book_id TEXT NOT NULL, page_number INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+                PRIMARY KEY (user_id, book_id, page_number)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS read_later (
+                user_id INTEGER NOT NULL, book_id TEXT NOT NULL, added_at REAL NOT NULL,
+                PRIMARY KEY (user_id, book_id)
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS reading_progress (
+                user_id INTEGER NOT NULL, book_id TEXT NOT NULL, page_number INTEGER NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY (user_id, book_id)
+            )
+        ''')
         edit_columns = [r[1] for r in cursor.execute("PRAGMA table_info(pending_edits)").fetchall()]
         if "user_id" not in edit_columns:
             cursor.execute("ALTER TABLE pending_edits ADD COLUMN user_id INTEGER")
@@ -1502,7 +1522,7 @@ def change_my_password(payload: UserPasswordPayload, user: dict = Depends(get_us
     audit("user_password_changed", user_id=user["id"])
     return {"access_token": make_user_token(row[0], row[5], False), "token_type": "bearer", "user": _user_profile(row)}
 
-USER_DATA_TABLES = []   # personal tables keyed by user_id (bookmarks etc.) add themselves here
+USER_DATA_TABLES = ["bookmarks", "read_later", "reading_progress"]   # personal tables keyed by user_id
 
 def _delete_user_data(conn, user_id: int):
     for table in USER_DATA_TABLES:
@@ -1666,6 +1686,134 @@ def admin_delete_user(user_id: int, payload: AdminDeleteUserPayload, admin: str 
         conn.close()
     audit("user_deleted_by_admin", username=admin, user_id=user_id, email=user[0])
     return {"status": "deleted"}
+
+# =====================================================================
+# PERSONAL LIBRARY: bookmarks (a page, with a note), read later (a book), continue reading (last page
+# opened in each book, saved automatically) and the reader's own suggested corrections.
+# =====================================================================
+MAX_BOOKMARKS = 2000
+MAX_READ_LATER = 1000
+MAX_PROGRESS_BOOKS = 500
+
+class BookmarkPayload(BaseModel):
+    book_id: str = Field(max_length=300)
+    page_number: int = Field(ge=1, le=100000)
+    note: str = Field(default="", max_length=500)
+
+class BookmarkRemovePayload(BaseModel):
+    book_id: str = Field(max_length=300)
+    page_number: int = Field(ge=1, le=100000)
+
+class BookPayload(BaseModel):
+    book_id: str = Field(max_length=300)
+
+class ProgressPayload(BaseModel):
+    book_id: str = Field(max_length=300)
+    page_number: int = Field(ge=1, le=100000)
+
+def _require_book(book_id: str):
+    if book_id not in get_all_books()["books"]:
+        raise HTTPException(status_code=404, detail="That book is not in the archive.")
+
+@app.get("/api/library")
+def get_library(user: dict = Depends(get_current_user)):
+    books = set(get_all_books()["books"])   # a deleted book's entries are simply not shown
+    conn = get_db_connection()
+    try:
+        uid = user["id"]
+        bookmarks = [{"book_id": r[0], "page_number": r[1], "note": r[2], "created_at": int(r[3])}
+                     for r in conn.execute("SELECT book_id, page_number, note, created_at FROM bookmarks WHERE user_id = ? "
+                                           "ORDER BY created_at DESC", (uid,)) if r[0] in books]
+        later = [{"book_id": r[0], "added_at": int(r[1])}
+                 for r in conn.execute("SELECT book_id, added_at FROM read_later WHERE user_id = ? ORDER BY added_at DESC", (uid,))
+                 if r[0] in books]
+        progress = [{"book_id": r[0], "page_number": r[1], "updated_at": int(r[2])}
+                    for r in conn.execute("SELECT book_id, page_number, updated_at FROM reading_progress WHERE user_id = ? "
+                                          "ORDER BY updated_at DESC LIMIT 30", (uid,)) if r[0] in books]
+        suggestions = [{"id": r[0], "book_id": r[1], "page_number": r[2], "status": r[3], "sent_at": r[4]}
+                       for r in conn.execute("SELECT id, book_id, page_number, status, timestamp FROM pending_edits WHERE user_id = ? "
+                                             "ORDER BY id DESC LIMIT 200", (uid,))]
+    finally:
+        conn.close()
+    return {"bookmarks": bookmarks, "read_later": later, "continue_reading": progress, "suggestions": suggestions}
+
+@app.post("/api/library/bookmarks")
+def add_bookmark(payload: BookmarkPayload, user: dict = Depends(get_current_user)):
+    _require_book(payload.book_id)
+    note = " ".join(payload.note.split())
+    conn = get_db_connection()
+    try:
+        exists = conn.execute("SELECT 1 FROM bookmarks WHERE user_id = ? AND book_id = ? AND page_number = ?",
+                              (user["id"], payload.book_id, payload.page_number)).fetchone()
+        if not exists and conn.execute("SELECT COUNT(*) FROM bookmarks WHERE user_id = ?", (user["id"],)).fetchone()[0] >= MAX_BOOKMARKS:
+            raise HTTPException(status_code=400, detail=f"You can keep up to {MAX_BOOKMARKS} bookmarks. Remove some first.")
+        conn.execute("INSERT INTO bookmarks (user_id, book_id, page_number, note, created_at) VALUES (?, ?, ?, ?, ?) "
+                     "ON CONFLICT(user_id, book_id, page_number) DO UPDATE SET note = excluded.note",
+                     (user["id"], payload.book_id, payload.page_number, note, time.time()))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "saved", "book_id": payload.book_id, "page_number": payload.page_number, "note": note}
+
+@app.delete("/api/library/bookmarks")
+def remove_bookmark(payload: BookmarkRemovePayload, user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM bookmarks WHERE user_id = ? AND book_id = ? AND page_number = ?",
+                     (user["id"], payload.book_id, payload.page_number))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "removed"}
+
+@app.post("/api/library/read-later")
+def add_read_later(payload: BookPayload, user: dict = Depends(get_current_user)):
+    _require_book(payload.book_id)
+    conn = get_db_connection()
+    try:
+        if conn.execute("SELECT COUNT(*) FROM read_later WHERE user_id = ?", (user["id"],)).fetchone()[0] >= MAX_READ_LATER:
+            raise HTTPException(status_code=400, detail=f"Your Read Later list is full ({MAX_READ_LATER} books).")
+        conn.execute("INSERT OR IGNORE INTO read_later (user_id, book_id, added_at) VALUES (?, ?, ?)", (user["id"], payload.book_id, time.time()))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "saved"}
+
+@app.delete("/api/library/read-later")
+def remove_read_later(payload: BookPayload, user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM read_later WHERE user_id = ? AND book_id = ?", (user["id"], payload.book_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "removed"}
+
+@app.post("/api/library/progress")
+def save_progress(payload: ProgressPayload, user: dict = Depends(get_current_user)):
+    _require_book(payload.book_id)
+    conn = get_db_connection()
+    try:
+        conn.execute("INSERT INTO reading_progress (user_id, book_id, page_number, updated_at) VALUES (?, ?, ?, ?) "
+                     "ON CONFLICT(user_id, book_id) DO UPDATE SET page_number = excluded.page_number, updated_at = excluded.updated_at",
+                     (user["id"], payload.book_id, payload.page_number, time.time()))
+        # keep only the most recent books
+        conn.execute("DELETE FROM reading_progress WHERE user_id = ? AND book_id NOT IN (SELECT book_id FROM reading_progress "
+                     "WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?)", (user["id"], user["id"], MAX_PROGRESS_BOOKS))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "saved"}
+
+@app.delete("/api/library/progress")
+def remove_progress(payload: BookPayload, user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
+    try:
+        conn.execute("DELETE FROM reading_progress WHERE user_id = ? AND book_id = ?", (user["id"], payload.book_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"status": "removed"}
 
 # =====================================================================
 # BOOK DOWNLOADS (digital text PDF)
@@ -2129,7 +2277,7 @@ async def get_digital_page(request: Request, response: Response, book_id: str, p
 # MAKER-CHECKER MODERATION ENDPOINTS
 # ==========================================
 @app.post("/api/edits/suggest")
-async def submit_edit_suggestion(payload: EditSuggestionPayload, request: Request):
+async def submit_edit_suggestion(payload: EditSuggestionPayload, request: Request, user=Depends(get_optional_user)):
     # Anyone can suggest, so limit how fast one visitor can fill the review queue
     if not suggestion_limiter.allow(client_ip(request)):
         raise HTTPException(status_code=429, detail="You have sent many corrections in a short time. Please wait a few minutes.")
@@ -2152,8 +2300,8 @@ async def submit_edit_suggestion(payload: EditSuggestionPayload, request: Reques
             if cursor.execute("SELECT COUNT(*) FROM pending_edits WHERE status = 'pending'").fetchone()[0] >= MAX_PENDING_SUGGESTIONS:
                 raise HTTPException(status_code=503, detail="The review queue is full. Please try again later.")
             cursor.execute(
-                "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status) VALUES (?, ?, ?, 'pending')",
-                (payload.book_id, page_number, clean_text)
+                "INSERT INTO pending_edits (book_id, page_number, proposed_layout_data, status, user_id) VALUES (?, ?, ?, 'pending', ?)",
+                (payload.book_id, page_number, clean_text, user["id"] if user else None)
             )
             conn.commit()
         finally:

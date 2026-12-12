@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.4.0">
+<link rel="stylesheet" href="styles.css?v=2.5.0">
 </head>
 <body>
 <header class="topbar">
@@ -235,6 +235,7 @@
 
       <!-- PROFILE -->
       <div class="acc-view" data-view="profile" hidden>
+        <button type="button" class="acc-library-link" id="acOpenLibrary">&larr; Back to My Library</button>
         <div class="acc-profile-head">
           <div class="acc-avatar" id="acAvatar" aria-hidden="true">A</div>
           <div>
@@ -275,6 +276,27 @@
         <button type="button" class="acc-primary acc-logout" id="acLogoutBtn">Log Out</button>
       </div>
     </div>
+  </div>
+</div>
+<div id="libraryModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="libTitle">
+  <div class="about-card lib-card">
+    <div class="lib-head">
+      <div class="acc-avatar lib-avatar" id="libAvatar" aria-hidden="true">A</div>
+      <div class="lib-who">
+        <div class="about-eyebrow">My Library</div>
+        <div class="lib-title" id="libTitle">Reader</div>
+        <div class="lib-email" id="libEmail"></div>
+      </div>
+      <button type="button" class="lib-settings" id="libSettingsBtn">Profile &amp; Settings</button>
+      <button class="about-close" id="closeLibraryBtn" aria-label="Close"> ✕ </button>
+    </div>
+    <div class="lib-tabs" role="tablist" aria-label="Library sections">
+      <button type="button" role="tab" class="lib-tab active" data-tab="continue">Continue Reading <span class="lib-n" id="libNcontinue"></span></button>
+      <button type="button" role="tab" class="lib-tab" data-tab="bookmarks">Bookmarks <span class="lib-n" id="libNbookmarks"></span></button>
+      <button type="button" role="tab" class="lib-tab" data-tab="later">Read Later <span class="lib-n" id="libNlater"></span></button>
+      <button type="button" role="tab" class="lib-tab" data-tab="suggestions">My Suggestions <span class="lib-n" id="libNsuggestions"></span></button>
+    </div>
+    <div class="lib-body" id="libBody" role="tabpanel"><div class="lib-empty">Loading your library…</div></div>
   </div>
 </div>
 <div id="downloadsModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
@@ -354,7 +376,17 @@
       <div class="rm-title" id="modalDocTitle">Document Reader</div>
       <div id="modalCaption">—</div>
     </div>
-    <button class="rm-close" id="closeModalBtn"> ✕ </button>
+    <div class="rm-top-right">
+      <button type="button" class="rm-act" id="btnReadLater" aria-pressed="false" title="Save this book to read later">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M10 6.2V10l2.6 1.7"/></svg>
+        <span class="rm-act-label">Read Later</span>
+      </button>
+      <button type="button" class="rm-act" id="btnBookmark" aria-pressed="false" title="Bookmark this page">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3h9v14l-4.5-3.4L5.5 17z"/></svg>
+        <span class="rm-act-label">Bookmark Page</span>
+      </button>
+      <button class="rm-close" id="closeModalBtn" aria-label="Close reader"> ✕ </button>
+    </div>
   </div>
   
   <div class="rm-body">
@@ -615,7 +647,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.4.0"></script>
+<script src="app.js?v=2.5.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">
