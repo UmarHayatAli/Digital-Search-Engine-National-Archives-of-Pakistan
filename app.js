@@ -384,6 +384,357 @@ document.addEventListener('DOMContentLoaded', () => {
   closeAboutBtn.addEventListener('click',()=>aboutModal.classList.remove('open'));
   aboutModal.addEventListener('click',e=>{ if(e.target===aboutModal) aboutModal.classList.remove('open'); });
 
+  // ---------------- READER ACCOUNTS ----------------
+  // Visitors log in with email + password. The token is kept in this browser (localStorage) for 30 days.
+  const accountModal = document.getElementById('accountModal');
+  const openAccountBtn = document.getElementById('openAccountBtn');
+  const accountBtnLabel = document.getElementById('accountBtnLabel');
+  const USER_KEY = 'userToken', PROFILE_KEY = 'userProfile', RESET_KEY = 'pwReset';
+  const acViews = [...accountModal.querySelectorAll('.acc-view')];
+  const acEl = id => document.getElementById(id);
+  const AC_TITLES = { login: 'Log In', register: 'Create Account', forgot: 'Forgot Password', reset: 'Password Reset',
+                      newpass: 'Set a New Password', profile: 'Your Profile' };
+  let acAfterLogin = null, acResetPoll = null, acCurrentView = null;
+
+  function getUserToken() { return localStorage.getItem(USER_KEY); }
+  function getProfile() { try { return JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null'); } catch (e) { return null; } }
+  function isLoggedIn() { const p = getProfile(); return !!(getUserToken() && p && !p.must_change_password); }
+  function setSession(token, profile) {
+      if (token) localStorage.setItem(USER_KEY, token);
+      if (profile) localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+      updateAccountButton();
+  }
+  function clearSession() { localStorage.removeItem(USER_KEY); localStorage.removeItem(PROFILE_KEY); updateAccountButton(); }
+  function userHeaders() { const t = getUserToken(); return t ? { ...NGROK_HEADERS, 'Authorization': `Bearer ${t}` } : { ...NGROK_HEADERS }; }
+  window.isLoggedIn = isLoggedIn; window.userHeaders = userHeaders;
+
+  function updateAccountButton() {
+      const p = getProfile();
+      const on = !!(getUserToken() && p);
+      accountBtnLabel.textContent = on ? p.username : 'Log In';
+      openAccountBtn.classList.toggle('signed-in', on);
+      openAccountBtn.title = on ? `Your account (${p.email})` : 'Log in or create a free account';
+      if (typeof window.onAccountChange === 'function') window.onAccountChange();
+  }
+
+  // Small message at the bottom of the screen
+  function showToast(text) {
+      let t = document.getElementById('appToast');
+      if (!t) { t = document.createElement('div'); t.id = 'appToast'; t.className = 'app-toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+      t.textContent = text; t.classList.add('show');
+      clearTimeout(showToast.timer); showToast.timer = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+  window.showToast = showToast;
+
+  function friendlyDetail(data) {
+      if (!data) return '';
+      if (typeof data.detail === 'string') return data.detail;
+      if (Array.isArray(data.detail)) return 'Please check the form: something is missing or too long.';
+      return data.error || data.message || '';
+  }
+  async function accountApi(path, { method = 'GET', body, auth = false } = {}) {
+      const headers = auth ? userHeaders() : { ...NGROK_HEADERS };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      let res;
+      try {
+          res = await fetch(API_BASE_URL + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+      } catch (e) {
+          throw new Error('Cannot reach the archive server. Please try again in a moment.');
+      }
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* no body */ }
+      if (!res.ok) {
+          const err = new Error(friendlyDetail(data) || `Something went wrong (error ${res.status}).`);
+          err.status = res.status; err.data = data;
+          if (auth && res.status === 401) clearSession();
+          throw err;
+      }
+      return data;
+  }
+  window.accountApi = accountApi;
+
+  function acMsg(el, text, kind = 'error') { el.textContent = text || ''; el.className = 'acc-msg' + (text ? ` show ${kind}` : ''); }
+  function acBusy(btn, on, label) {
+      if (on) { btn.dataset.label = btn.textContent; btn.textContent = label; btn.disabled = true; }
+      else { if (btn.dataset.label) btn.textContent = btn.dataset.label; btn.disabled = false; }
+  }
+  const EMAIL_OK = e => /^[^@\s<>]{1,64}@[^@\s<>]+\.[^@\s<>]{2,}$/.test(e);
+
+  function showAccountView(view) {
+      acCurrentView = view;
+      clearInterval(acResetPoll);
+      acViews.forEach(v => { v.hidden = v.dataset.view !== view; });
+      acEl('acTitle').textContent = AC_TITLES[view] || 'Account';
+      acEl('acResetBanner').hidden = true;
+      accountModal.querySelectorAll('.acc-msg').forEach(m => acMsg(m, ''));
+      if (view === 'profile') fillProfile();
+      if (view === 'reset') checkReset(true);
+      if (view === 'newpass') { const p = getProfile(); acEl('acNewName').value = p ? p.username : ''; }
+      const first = accountModal.querySelector(`.acc-view[data-view="${view}"] input:not([type=hidden])`);
+      if (first && view !== 'profile') setTimeout(() => first.focus(), 60);
+  }
+  function openAccount(view, opts = {}) {
+      acAfterLogin = opts.afterLogin || null;
+      acEl('acLoginLead').textContent = opts.lead || 'Log in to download books and keep your reading in one place.';
+      accountModal.classList.add('open');
+      const p = getProfile();
+      if (!view) view = getUserToken() && p ? (p.must_change_password ? 'newpass' : 'profile') : 'login';
+      // A reset asked for in this browser: show its state (and the temporary password once approved)
+      if (view === 'login' && localStorage.getItem(RESET_KEY)) view = 'reset';
+      showAccountView(view);
+  }
+  function closeAccount() { accountModal.classList.remove('open'); clearInterval(acResetPoll); }
+  window.openAccount = openAccount; window.closeAccount = closeAccount;
+
+  function finishLogin(text) {
+      closeAccount();
+      if (text) showToast(text);
+      const cb = acAfterLogin; acAfterLogin = null;
+      if (cb) cb();
+  }
+
+  openAccountBtn.addEventListener('click', () => openAccount());
+  acEl('closeAccountBtn').addEventListener('click', closeAccount);
+  accountModal.addEventListener('click', e => {
+      if (e.target === accountModal) closeAccount();
+      const go = e.target.closest('[data-go]');
+      if (go) { e.preventDefault(); showAccountView(go.dataset.go); }
+  });
+
+  // Log in
+  accountModal.querySelector('[data-view="login"]').addEventListener('submit', async e => {
+      e.preventDefault();
+      const email = acEl('acLoginEmail').value.trim(), password = acEl('acLoginPassword').value;
+      const m = acEl('acLoginMsg'), btn = acEl('acLoginBtn');
+      if (!email || !password) return acMsg(m, 'Enter your email and password.');
+      acBusy(btn, true, 'Logging in…');
+      try {
+          const d = await accountApi('/api/users/login', { method: 'POST', body: { email, password } });
+          setSession(d.access_token, d.user);
+          acEl('acLoginPassword').value = '';
+          if (d.must_change_password) showAccountView('newpass');
+          else finishLogin(`Welcome back, ${d.user.username}.`);
+      } catch (err) {
+          let text = err.message;
+          if (err.status === 401 && err.data && typeof err.data.attempts_left === 'number') {
+              const n = err.data.attempts_left;
+              text += n > 0 ? ` ${n} attempt${n === 1 ? '' : 's'} left before this account is locked for 15 minutes.` : '';
+          }
+          acMsg(m, text);
+      } finally { acBusy(btn, false); }
+  });
+
+  // Create account
+  accountModal.querySelector('[data-view="register"]').addEventListener('submit', async e => {
+      e.preventDefault();
+      const username = acEl('acRegName').value.trim(), email = acEl('acRegEmail').value.trim();
+      const p1 = acEl('acRegPassword').value, p2 = acEl('acRegPassword2').value;
+      const m = acEl('acRegMsg'), btn = acEl('acRegBtn');
+      if (username.length < 2) return acMsg(m, 'Enter a name of at least 2 characters.');
+      if (!EMAIL_OK(email)) return acMsg(m, 'Enter a valid email address.');
+      if (p1.length < 8) return acMsg(m, 'Password must be at least 8 characters.');
+      if (p1 !== p2) return acMsg(m, 'The two passwords are not the same.');
+      acBusy(btn, true, 'Creating account…');
+      try {
+          const d = await accountApi('/api/users/register', { method: 'POST', body: { username, email, password: p1 } });
+          setSession(d.access_token, d.user);
+          acEl('acRegPassword').value = acEl('acRegPassword2').value = '';
+          finishLogin(`Welcome, ${d.user.username}. Your account is ready.`);
+      } catch (err) { acMsg(m, err.message); }
+      finally { acBusy(btn, false); }
+  });
+
+  // Forgot password: ask for a reset
+  accountModal.querySelector('[data-view="forgot"]').addEventListener('submit', async e => {
+      e.preventDefault();
+      const email = acEl('acForgotEmail').value.trim(), m = acEl('acForgotMsg'), btn = acEl('acForgotBtn');
+      if (!EMAIL_OK(email)) return acMsg(m, 'Enter the email address of your account.');
+      acBusy(btn, true, 'Sending request…');
+      try {
+          const d = await accountApi('/api/users/password-reset/request', { method: 'POST', body: { email } });
+          localStorage.setItem(RESET_KEY, JSON.stringify({ request_id: d.request_id, secret: d.secret, email: d.email }));
+          showAccountView('reset');
+      } catch (err) { acMsg(m, err.message); }
+      finally { acBusy(btn, false); }
+  });
+
+  function resetState() { try { return JSON.parse(localStorage.getItem(RESET_KEY) || 'null'); } catch (e) { return null; } }
+  function el(tag, cls, text) { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; }
+  function copyButton(value, label = 'Copy') {
+      const b = el('button', 'acc-copy', label); b.type = 'button';
+      b.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(value); b.textContent = 'Copied'; }
+          catch (e) { b.textContent = 'Select and copy'; }
+          setTimeout(() => { b.textContent = label; }, 1800);
+      });
+      return b;
+  }
+
+  function renderReset(d) {
+      const body = acEl('acResetBody'); body.innerHTML = '';
+      const links = { check: acEl('acResetCheck'), cancel: acEl('acResetCancel') };
+      links.check.hidden = links.cancel.hidden = d.status !== 'pending';
+      const back = el('button', 'acc-link acc-back', 'Back to log in'); back.type = 'button'; back.dataset.go = 'login';
+      if (d.status === 'pending') {
+          body.append(el('div', 'acc-status pending', 'Waiting for the admin to review your request'));
+          const p1 = el('p', 'acc-lead'); p1.append('Email this code to ', el('strong', '', d.admin_email || 'the archive admin'),
+              ' from your account\u2019s email address, ', el('strong', '', d.email), '.');
+          const codeRow = el('div', 'acc-code-row'); codeRow.append(el('div', 'acc-code', d.code), copyButton(d.code));
+          body.append(p1, codeRow);
+          if (d.admin_email) {
+              const a = el('a', 'acc-mail', 'Open my email app');
+              a.href = `mailto:${encodeURIComponent(d.admin_email)}?subject=${encodeURIComponent('Password reset code')}&body=${encodeURIComponent(`Hello,\n\nPlease reset the password of my account ${d.email}.\nMy reset code is: ${d.code}\n`)}`;
+              body.append(a);
+          }
+          body.append(el('p', 'acc-small', 'Once the admin approves, your temporary password will appear here, in this window. You can close this page and come back later: open Log In again in this same browser.'));
+          clearInterval(acResetPoll);
+          acResetPoll = setInterval(() => { if (accountModal.classList.contains('open') && acCurrentView === 'reset') checkReset(false); }, 20000);
+      } else if (d.status === 'approved' && d.temp_password) {
+          clearInterval(acResetPoll);
+          body.append(el('div', 'acc-status ok', 'Approved: your temporary password is ready'));
+          const grid = el('div', 'acc-temp');
+          grid.append(el('span', 'acc-temp-k', 'Email'), el('span', 'acc-temp-v', d.email), el('span'),
+                      el('span', 'acc-temp-k', 'Temporary password'), el('span', 'acc-temp-v acc-mono', d.temp_password), copyButton(d.temp_password));
+          body.append(grid);
+          const until = new Date(d.expires_at * 1000);
+          body.append(el('p', 'acc-small', `It works for one log-in only, until ${until.toLocaleString()}. Right after logging in you will set your own password.`));
+          const go = el('button', 'acc-primary', 'Log In Now'); go.type = 'button';
+          go.addEventListener('click', async () => {
+              acBusy(go, true, 'Logging in…');
+              try {
+                  const r = await accountApi('/api/users/login', { method: 'POST', body: { email: d.email, password: d.temp_password } });
+                  localStorage.removeItem(RESET_KEY);
+                  setSession(r.access_token, r.user);
+                  showAccountView('newpass');
+              } catch (err) { acMsg(acEl('acResetMsg'), err.message); acBusy(go, false); }
+          });
+          body.append(go);
+      } else {
+          clearInterval(acResetPoll);
+          const texts = {
+              rejected: 'The admin did not approve this request. If this is a mistake, contact the admin or make a new request.',
+              expired: 'This approval has expired (temporary passwords work for 24 hours). Please make a new request.',
+              replaced: 'A newer reset request was made for this email, so this one was closed.',
+              used: 'The temporary password was already used. If you cannot log in, make a new request.',
+              cancelled: 'This request was closed because you logged in with your password.'
+          };
+          body.append(el('div', 'acc-status no', d.status === 'rejected' ? 'Request not approved' : 'Request closed'),
+                      el('p', 'acc-lead', texts[d.status] || 'This request is closed.'));
+          const again = el('button', 'acc-secondary', 'Make a New Request'); again.type = 'button'; again.dataset.go = 'forgot';
+          body.append(again);
+          localStorage.removeItem(RESET_KEY);
+      }
+      body.append(back);
+  }
+
+  async function checkReset(showLoading) {
+      const st = resetState();
+      if (!st) { showAccountView('forgot'); return; }
+      if (showLoading) { acEl('acResetBody').innerHTML = '<div class="acc-wait">Checking your request…</div>'; }
+      try {
+          const d = await accountApi('/api/users/password-reset/status', { method: 'POST', body: { request_id: st.request_id, secret: st.secret } });
+          if (acCurrentView === 'reset') { acMsg(acEl('acResetMsg'), ''); renderReset(d); }
+      } catch (err) {
+          if (err.status === 404) { localStorage.removeItem(RESET_KEY); renderReset({ status: 'gone' }); }
+          acMsg(acEl('acResetMsg'), err.message);
+      }
+  }
+  acEl('acResetCheck').addEventListener('click', () => checkReset(true));
+  acEl('acResetCancel').addEventListener('click', () => { localStorage.removeItem(RESET_KEY); showAccountView('login'); });
+
+  // Set a new password after a temporary one
+  accountModal.querySelector('[data-view="newpass"]').addEventListener('submit', async e => {
+      e.preventDefault();
+      const name = acEl('acNewName').value.trim(), p1 = acEl('acNewPass').value, p2 = acEl('acNewPass2').value;
+      const m = acEl('acNewMsg'), btn = acEl('acNewBtn');
+      if (p1.length < 8) return acMsg(m, 'Password must be at least 8 characters.');
+      if (p1 !== p2) return acMsg(m, 'The two passwords are not the same.');
+      if (name && name.length < 2) return acMsg(m, 'Your name must be at least 2 characters.');
+      acBusy(btn, true, 'Saving…');
+      try {
+          const d = await accountApi('/api/users/me/password', { method: 'POST', auth: true, body: { new_password: p1 } });
+          setSession(d.access_token, d.user);
+          if (name && name !== d.user.username) {
+              const prof = await accountApi('/api/users/me/profile', { method: 'POST', auth: true, body: { username: name, email: d.user.email } });
+              setSession(null, prof);
+          }
+          acEl('acNewPass').value = acEl('acNewPass2').value = '';
+          finishLogin('Your new password is saved.');
+      } catch (err) {
+          acMsg(m, err.message);
+          if (err.status === 401) showAccountView('login');
+      } finally { acBusy(btn, false); }
+  });
+
+  // Profile
+  function fillProfile() {
+      const p = getProfile(); if (!p) return showAccountView('login');
+      acEl('acProfileName').textContent = p.username;
+      acEl('acProfileEmail').textContent = p.email;
+      const joined = p.joined ? new Date(p.joined.replace(' ', 'T') + 'Z') : null;
+      acEl('acProfileJoined').textContent = joined && !isNaN(joined) ? `Reader since ${joined.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}` : '';
+      acEl('acAvatar').textContent = (p.username || '?').trim().charAt(0).toUpperCase();
+      acEl('acEditName').value = p.username; acEl('acEditEmail').value = p.email; acEl('acEditPassword').value = '';
+      accountModal.querySelector('.acc-needpw').hidden = true;
+      accountModal.querySelectorAll('.acc-section').forEach(d => { d.open = false; });
+      ['acCurPass', 'acChgPass', 'acChgPass2', 'acDelPass'].forEach(id => { acEl(id).value = ''; });
+  }
+  acEl('acEditEmail').addEventListener('input', () => {
+      const p = getProfile();
+      accountModal.querySelector('.acc-needpw').hidden = !p || acEl('acEditEmail').value.trim().toLowerCase() === p.email;
+  });
+  acEl('acProfileForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const m = acEl('acProfileMsg'), btn = e.target.querySelector('button');
+      const username = acEl('acEditName').value.trim(), email = acEl('acEditEmail').value.trim();
+      if (username.length < 2) return acMsg(m, 'Enter a name of at least 2 characters.');
+      if (!EMAIL_OK(email)) return acMsg(m, 'Enter a valid email address.');
+      acBusy(btn, true, 'Saving…');
+      try {
+          const prof = await accountApi('/api/users/me/profile', { method: 'POST', auth: true, body: { username, email, current_password: acEl('acEditPassword').value } });
+          setSession(null, prof); fillProfile(); acMsg(acEl('acProfileMsg'), 'Saved.', 'ok');
+          accountModal.querySelectorAll('.acc-section')[0].open = true;
+      } catch (err) { acMsg(m, err.message); if (err.status === 401 && !getUserToken()) showAccountView('login'); }
+      finally { acBusy(btn, false); }
+  });
+  acEl('acPassForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const m = acEl('acPassMsg'), btn = e.target.querySelector('button');
+      const cur = acEl('acCurPass').value, p1 = acEl('acChgPass').value, p2 = acEl('acChgPass2').value;
+      if (!cur) return acMsg(m, 'Enter your current password.');
+      if (p1.length < 8) return acMsg(m, 'New password must be at least 8 characters.');
+      if (p1 !== p2) return acMsg(m, 'The two new passwords are not the same.');
+      acBusy(btn, true, 'Saving…');
+      try {
+          const d = await accountApi('/api/users/me/password', { method: 'POST', auth: true, body: { current_password: cur, new_password: p1 } });
+          setSession(d.access_token, d.user);
+          ['acCurPass', 'acChgPass', 'acChgPass2'].forEach(id => { acEl(id).value = ''; });
+          acMsg(m, 'Password changed. Other devices have been logged out.', 'ok');
+      } catch (err) { acMsg(m, err.message); }
+      finally { acBusy(btn, false); }
+  });
+  acEl('acDeleteForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const m = acEl('acDeleteMsg'), btn = e.target.querySelector('button'), pw = acEl('acDelPass').value;
+      if (!pw) return acMsg(m, 'Enter your password to confirm.');
+      acBusy(btn, true, 'Deleting…');
+      try {
+          await accountApi('/api/users/me', { method: 'DELETE', auth: true, body: { password: pw } });
+          clearSession(); closeAccount(); showToast('Your account has been deleted.');
+      } catch (err) { acMsg(m, err.message); }
+      finally { acBusy(btn, false); }
+  });
+  acEl('acLogoutBtn').addEventListener('click', () => { clearSession(); closeAccount(); showToast('You are logged out.'); });
+
+  // On page load: check the saved session is still valid
+  updateAccountButton();
+  if (getUserToken()) {
+      accountApi('/api/users/me', { auth: true }).then(p => {
+          setSession(null, p);
+          if (p.must_change_password) openAccount('newpass');
+      }).catch(() => { /* 401 already cleared the session; a network error keeps it */ });
+  }
+
   // ---------------- DOWNLOAD BOOKS (digital text PDF) ----------------
   const downloadsModal = document.getElementById('downloadsModal');
   const dlList = document.getElementById('dlList');
@@ -412,8 +763,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const n = dlSelected.size;
       dlCount.textContent = n ? `${n} of ${dlMaxBooks} selected` : 'No books selected';
       dlCount.classList.toggle('dl-count-full', n >= dlMaxBooks);
-      dlGoBtn.disabled = !n || dlBusy;
-      dlGoBtn.textContent = n > 1 ? `Download ${n} Books` : 'Download';
+      const loggedIn = isLoggedIn();
+      dlGoBtn.disabled = dlBusy || (loggedIn && !n);
+      dlGoBtn.textContent = !loggedIn ? 'Log In to Download' : (n > 1 ? `Download ${n} Books` : 'Download');
+      document.getElementById('dlLoginNote').hidden = loggedIn;
       dlList.querySelectorAll('input[type=checkbox]').forEach(cb => {
           cb.disabled = dlBusy || (!cb.checked && n >= dlMaxBooks);
           cb.closest('.dl-item').classList.toggle('dl-item-off', cb.disabled && !cb.checked);
@@ -484,9 +837,16 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('closeDownloadsBtn').addEventListener('click', closeDownloads);
   downloadsModal.addEventListener('click', e => { if (e.target === downloadsModal) closeDownloads(); });
   dlFilter.addEventListener('input', filterDlList);
+  window.onAccountChange = () => { if (typeof updateDlCount === 'function' && dlList) updateDlCount(); };
+  window.addEventListener('user-session-ended', () => { localStorage.removeItem('userToken'); localStorage.removeItem('userProfile'); updateAccountButton(); });
 
   // One book after another: the server builds each PDF (fast if it was built before)
   dlGoBtn.addEventListener('click', async () => {
+      if (!isLoggedIn()) {
+          closeDownloads();
+          openAccount('login', { lead: 'Log in (or create a free account) to download books.', afterLogin: openDownloads });
+          return;
+      }
       const books = [...dlSelected];
       if (!books.length || dlBusy) return;
       dlBusy = true; updateDlCount();
@@ -502,7 +862,12 @@ document.addEventListener('DOMContentLoaded', () => {
       for (const r of rows) {
           r.row.className = 'dl-row dl-row-busy'; r.st.textContent = 'Preparing PDF…';
           try {
-              const res = await fetch(`${API_BASE_URL}/api/downloads/book/${encodeURIComponent(r.b)}`, { headers: NGROK_HEADERS });
+              const res = await fetch(`${API_BASE_URL}/api/downloads/book/${encodeURIComponent(r.b)}`, { headers: userHeaders() });
+              if (res.status === 401 || res.status === 403) {
+                  const why = await errorText(res);
+                  if (res.status === 401) window.dispatchEvent(new Event('user-session-ended'));
+                  throw new Error(res.status === 401 ? 'Please log in again' : why);
+              }
               if (!res.ok) throw new Error(await errorText(res));
               const blob = await res.blob();
               saveBlob(blob, `${r.b}.pdf`);
@@ -586,6 +951,7 @@ document.addEventListener('DOMContentLoaded', () => {
   
   document.addEventListener('keydown', e => {
     if(aboutModal.classList.contains('open')){ if(e.key==='Escape') aboutModal.classList.remove('open'); return; }
+    if(accountModal.classList.contains('open')){ if(e.key==='Escape') closeAccount(); return; }
     if(downloadsModal.classList.contains('open')){ if(e.key==='Escape') closeDownloads(); return; }
     if(!readerModal.classList.contains('open')) return;
     
@@ -1073,7 +1439,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const adminReviewSection = document.getElementById('adminReviewSection');
   const adminManageSection = document.getElementById('adminManageSection');
   
+  const navUsers = document.getElementById('navUsers');
+  const adminUsersSection = document.getElementById('adminUsersSection');
   navReviewEdits.addEventListener('click', () => {
+      navUsers.classList.remove('active'); adminUsersSection.style.display = 'none';
       sessionStorage.setItem('adminTab', 'review');
       navReviewEdits.classList.add('active');
       navManageCatalog.classList.remove('active');
@@ -1081,12 +1450,141 @@ document.addEventListener('DOMContentLoaded', () => {
       adminManageSection.style.display = 'none';
   });
   navManageCatalog.addEventListener('click', () => {
+      navUsers.classList.remove('active'); adminUsersSection.style.display = 'none';
       sessionStorage.setItem('adminTab', 'catalog');
       navManageCatalog.classList.add('active');
       navReviewEdits.classList.remove('active');
       adminManageSection.style.display = 'flex';
       adminReviewSection.style.display = 'none';
   });
+
+
+  // ---------------- ADMIN: USERS AND PASSWORD RESETS ----------------
+  const resetList = document.getElementById('resetList');
+  const userList = document.getElementById('userList');
+  const resetBadge = document.getElementById('resetBadge');
+  const userFilter = document.getElementById('userFilter');
+  let allUsers = [];
+  function adminHeaders(json) {
+      const hd = { 'Authorization': `Bearer ${sessionStorage.getItem('adminToken')}`, ...NGROK_HEADERS };
+      if (json) hd['Content-Type'] = 'application/json';
+      return hd;
+  }
+  async function adminJson(path, opts = {}) {
+      const res = await fetch(API_BASE_URL + path, { ...opts, headers: adminHeaders(!!opts.body) });
+      if (res.status === 401) { handleSessionExpired(); throw new Error('Session expired'); }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${res.status}`);
+      return data;
+  }
+  function mk(tag, cls, text) { const x = document.createElement(tag); if (cls) x.className = cls; if (text !== undefined) x.textContent = text; return x; }
+  function timeAgo(sec) {
+      const d = Math.max(0, Date.now() / 1000 - sec);
+      if (d < 60) return 'just now';
+      if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+      if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
+      return new Date(sec * 1000).toLocaleDateString();
+  }
+
+  navUsers.addEventListener('click', () => {
+      sessionStorage.setItem('adminTab', 'users');
+      [navReviewEdits, navManageCatalog].forEach(n => n.classList.remove('active'));
+      navUsers.classList.add('active');
+      adminReviewSection.style.display = 'none';
+      adminManageSection.style.display = 'none';
+      adminUsersSection.style.display = 'flex';
+      loadResetRequests(); loadUsers();
+  });
+  document.getElementById('btnRefreshResets').addEventListener('click', () => { loadResetRequests(); loadUsers(); });
+
+  async function loadResetRequests() {
+      if (!sessionStorage.getItem('adminToken')) return;
+      try {
+          const d = await adminJson('/admin/password-resets');
+          resetBadge.hidden = !d.requests.length; resetBadge.textContent = d.requests.length;
+          resetList.innerHTML = '';
+          if (!d.requests.length) { resetList.append(mk('div', 'au-empty', 'No password reset requests are waiting.')); return; }
+          d.requests.forEach(r => {
+              const row = mk('div', 'au-row au-reset');
+              const info = mk('div', 'au-info');
+              info.append(mk('div', 'au-email', r.email));
+              info.append(r.account_exists ? mk('div', 'au-meta', `${r.username} \u00b7 asked ${timeAgo(r.requested_at)}`)
+                                           : mk('div', 'au-meta au-warn', `No account uses this email \u00b7 asked ${timeAgo(r.requested_at)}`));
+              const act = mk('div', 'au-actions');
+              const code = mk('input', 'au-code'); code.placeholder = 'Code from email'; code.maxLength = 12; code.setAttribute('aria-label', `Code sent by ${r.email}`);
+              const ok = mk('button', 'au-btn au-approve', 'Approve'); const no = mk('button', 'au-btn au-reject', 'Reject');
+              const note = mk('div', 'au-note');
+              if (!r.account_exists) { code.disabled = true; ok.disabled = true; }
+              const decide = async action => {
+                  if (action === 'approve' && !code.value.trim()) { note.textContent = 'Type the code the user emailed you.'; code.focus(); return; }
+                  ok.disabled = no.disabled = true; note.textContent = '';
+                  try {
+                      await adminJson('/admin/password-resets/resolve', { method: 'POST', body: JSON.stringify({ request_id: r.request_id, action, code: code.value }) });
+                      row.classList.add('au-done');
+                      note.textContent = action === 'approve' ? 'Approved. The temporary password now shows on the user\u2019s screen.' : 'Rejected.';
+                      setTimeout(loadResetRequests, 2500);
+                  } catch (e) { note.textContent = e.message; ok.disabled = !r.account_exists; no.disabled = false; }
+              };
+              ok.addEventListener('click', () => decide('approve'));
+              no.addEventListener('click', () => decide('reject'));
+              code.addEventListener('keydown', e => { if (e.key === 'Enter') decide('approve'); });
+              act.append(code, ok, no);
+              row.append(info, act, note);
+              resetList.append(row);
+          });
+      } catch (e) {
+          if (e.message !== 'Session expired') { resetList.innerHTML = ''; resetList.append(mk('div', 'au-empty au-warn', `Could not load requests: ${e.message}`)); }
+      }
+  }
+
+  function renderUsers() {
+      const q = userFilter.value.trim().toLowerCase();
+      const shown = allUsers.filter(u => !q || u.email.toLowerCase().includes(q) || u.username.toLowerCase().includes(q));
+      userList.innerHTML = '';
+      if (!shown.length) { userList.append(mk('div', 'au-empty', allUsers.length ? 'No user matches.' : 'No one has created an account yet.')); return; }
+      shown.slice(0, 300).forEach(u => {
+          const row = mk('div', 'au-row');
+          const info = mk('div', 'au-info');
+          const joined = new Date(String(u.joined).replace(' ', 'T') + 'Z');
+          info.append(mk('div', 'au-email', u.email), mk('div', 'au-meta', `${u.username} \u00b7 joined ${isNaN(joined) ? u.joined : joined.toLocaleDateString()}`));
+          const act = mk('div', 'au-actions');
+          const del = mk('button', 'au-btn au-reject', 'Delete');
+          const note = mk('div', 'au-note');
+          del.addEventListener('click', () => {
+              if (act.querySelector('.au-code')) return;
+              const pw = mk('input', 'au-code'); pw.type = 'password'; pw.placeholder = 'Your admin password'; pw.setAttribute('aria-label', 'Admin password to confirm');
+              const yes = mk('button', 'au-btn au-reject', 'Confirm Delete'); const cancel = mk('button', 'au-btn', 'Cancel');
+              act.innerHTML = ''; act.append(pw, yes, cancel); pw.focus();
+              cancel.addEventListener('click', renderUsers);
+              const go = async () => {
+                  if (!pw.value) { note.textContent = 'Enter your admin password.'; return; }
+                  yes.disabled = true;
+                  try {
+                      await adminJson(`/admin/users/${u.id}`, { method: 'DELETE', body: JSON.stringify({ password: pw.value }) });
+                      allUsers = allUsers.filter(x => x.id !== u.id);
+                      document.getElementById('userCount').textContent = `(${allUsers.length})`;
+                      renderUsers();
+                  } catch (e) { note.textContent = e.message; yes.disabled = false; }
+              };
+              yes.addEventListener('click', go);
+              pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+          });
+          act.append(del);
+          row.append(info, act, note);
+          userList.append(row);
+      });
+  }
+  async function loadUsers() {
+      try {
+          const d = await adminJson('/admin/users');
+          allUsers = d.users;
+          document.getElementById('userCount').textContent = `(${d.total})`;
+          renderUsers();
+      } catch (e) {
+          if (e.message !== 'Session expired') { userList.innerHTML = ''; userList.append(mk('div', 'au-empty au-warn', `Could not load users: ${e.message}`)); }
+      }
+  }
+  userFilter.addEventListener('input', renderUsers);
 
   const adminQueueList = document.getElementById('adminQueueList');
   const adminToolbar = document.getElementById('adminToolbar');
@@ -1142,50 +1640,53 @@ document.addEventListener('DOMContentLoaded', () => {
       adminCredsMessage.style.color = 'var(--gold-2)';
       adminCredsMessage.style.display = 'block';
       currentAdminPassword.focus();
+      fillAdminProfileForm();
   }
 
+  const adminDisplayName = document.getElementById('adminDisplayName');
+  const adminEmail = document.getElementById('adminEmail');
+  function adminCredsNote(text, color) {
+      adminCredsMessage.textContent = text; adminCredsMessage.style.color = color; adminCredsMessage.style.display = text ? 'block' : 'none';
+  }
+  async function fillAdminProfileForm() {
+      try {
+          const res = await fetch(API_BASE_URL + '/admin/profile', { headers: { 'Authorization': `Bearer ${sessionStorage.getItem('adminToken')}`, ...NGROK_HEADERS } });
+          if (!res.ok) return;
+          const p = await res.json();
+          adminDisplayName.value = p.display_name || ''; adminEmail.value = p.email || ''; newAdminUsername.value = p.username || '';
+      } catch (e) { /* the form still works; fields stay empty */ }
+  }
   btnChangeCreds.addEventListener('click', () => {
       adminCredsModal.classList.add('open');
-      currentAdminPassword.value = '';
-      newAdminUsername.value = '';
-      newAdminPassword.value = '';
-      adminCredsMessage.style.display = 'none';
+      currentAdminPassword.value = ''; newAdminPassword.value = '';
+      adminCredsNote('', '');
+      fillAdminProfileForm();
   });
   closeAdminCredsBtn.addEventListener('click', () => adminCredsModal.classList.remove('open'));
   doUpdateCredsBtn.addEventListener('click', async () => {
       const currentPassword = currentAdminPassword.value;
       const newUsername = newAdminUsername.value.trim();
       const newPassword = newAdminPassword.value;
-      if (!currentPassword || !newUsername || !newPassword) {
-          adminCredsMessage.textContent = "All three fields are required.";
-          adminCredsMessage.style.color = "#ff6b6b";
-          adminCredsMessage.style.display = 'block';
-          return;
-      }
-      if (newPassword.length < 10) {
-          adminCredsMessage.textContent = "Password must be at least 10 characters.";
-          adminCredsMessage.style.color = "#ff6b6b";
-          adminCredsMessage.style.display = 'block';
-          return;
-      }
+      const mustChange = sessionStorage.getItem('mustChangePassword') === 'true';
+      if (!currentPassword) return adminCredsNote('Enter your current password to save.', '#ff6b6b');
+      if (!newUsername) return adminCredsNote('Username cannot be empty.', '#ff6b6b');
+      if (mustChange && !newPassword) return adminCredsNote('Set a new password (at least 10 characters).', '#ff6b6b');
+      if (newPassword && newPassword.length < 10) return adminCredsNote('New password must be at least 10 characters.', '#ff6b6b');
+      const email = adminEmail.value.trim();
+      if (email && !/^[^@\s<>]{1,64}@[^@\s<>]+\.[^@\s<>]{2,}$/.test(email)) return adminCredsNote('Enter a valid email address (or leave it empty).', '#ff6b6b');
       doUpdateCredsBtn.disabled = true;
-      doUpdateCredsBtn.textContent = 'Updating...';
-      const token = sessionStorage.getItem('adminToken');
-      
+      doUpdateCredsBtn.textContent = 'Saving...';
       try {
           const res = await fetch(API_BASE_URL + '/admin/credentials/update', {
               method: 'POST',
-              headers: { 
-                  'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify({ current_password: currentPassword, new_username: newUsername, new_password: newPassword })
+              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${sessionStorage.getItem('adminToken')}`, ...NGROK_HEADERS },
+              body: JSON.stringify({ current_password: currentPassword, new_username: newUsername, new_password: newPassword,
+                                     display_name: adminDisplayName.value, email })
           });
-          const data = await res.json();
-          if (res.ok) {
-              adminCredsMessage.textContent = "Credentials updated! Please log in again.";
-              adminCredsMessage.style.color = "#5fdd9d";
-              adminCredsMessage.style.display = 'block';
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Update failed');
+          if (data.relogin) {
+              adminCredsNote('Profile saved. Please log in again.', '#5fdd9d');
               sessionStorage.removeItem('mustChangePassword');
               setTimeout(() => {
                   adminCredsModal.classList.remove('open');
@@ -1194,15 +1695,15 @@ document.addEventListener('DOMContentLoaded', () => {
                   adminLoginModal.classList.add('open');
               }, 2000);
           } else {
-              throw new Error(data.detail || 'Update failed');
+              adminCredsNote('Profile saved.', '#5fdd9d');
+              currentAdminPassword.value = '';
+              setTimeout(() => adminCredsModal.classList.remove('open'), 1200);
           }
       } catch (err) {
-          adminCredsMessage.textContent = err.message;
-          adminCredsMessage.style.color = "#ff6b6b";
-          adminCredsMessage.style.display = 'block';
+          adminCredsNote(err.message, '#ff6b6b');
       } finally {
           doUpdateCredsBtn.disabled = false;
-          doUpdateCredsBtn.textContent = 'Update';
+          doUpdateCredsBtn.textContent = 'Save Profile';
       }
   });
 
@@ -1390,7 +1891,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // THIS IS THE MISSING LINE THAT MAKES IT VISIBLE:
         adminPanel.classList.add('open'); 
         
-        if (sessionStorage.getItem('adminTab') === 'catalog') {
+        if (sessionStorage.getItem('adminTab') === 'users') {
+            navUsers.click();
+        } else if (sessionStorage.getItem('adminTab') === 'catalog') {
             navManageCatalog.click();
         } else {
             navReviewEdits.click();
@@ -1399,6 +1902,7 @@ document.addEventListener('DOMContentLoaded', () => {
         loadAdminBooks();
         loadPendingEdits();
         checkActiveUpload();
+        loadResetRequests();
     } else { 
         adminLoginModal.classList.add('open'); 
         adminUsername.focus(); 
@@ -1483,6 +1987,7 @@ document.addEventListener('DOMContentLoaded', () => {
       loadPendingEdits();
       loadAdminBooks();
       checkActiveUpload();
+      loadResetRequests();
     } catch (err) {
       adminLoginError.textContent = (err instanceof TypeError) ? 'Cannot reach the archive server. Please try again.' : err.message;
       adminLoginError.style.display = 'block';

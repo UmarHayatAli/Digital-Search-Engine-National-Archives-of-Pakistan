@@ -6,7 +6,7 @@
 <title>National Archives of Pakistan — Digital Library</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.3.0">
+<link rel="stylesheet" href="styles.css?v=2.4.0">
 </head>
 <body>
 <header class="topbar">
@@ -35,6 +35,10 @@
     <div class="tb-navbtn" id="openDownloadsBtn" role="button" tabindex="0">Download Books</div>
     <div class="tb-navbtn" id="openAdminBtn">Admin Portal</div>
     <div class="tb-navbtn gold-btn" id="openAboutBtn">About</div>
+    <button type="button" class="tb-account" id="openAccountBtn" aria-haspopup="dialog">
+      <span class="tb-account-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.4"/><path d="M3.5 17c.9-3.2 3.4-5 6.5-5s5.6 1.8 6.5 5"/></svg></span>
+      <span class="tb-account-label" id="accountBtnLabel">Log In</span>
+    </button>
   </nav>
   <div class="tb-right">
     <div class="tb-live">
@@ -161,6 +165,118 @@
     </div>
   </div>
 </div>
+<div id="accountModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="acTitle">
+  <div class="about-card acc-card">
+    <div class="about-inner acc-inner">
+      <div class="about-header acc-header">
+        <div class="about-titles">
+          <div class="about-eyebrow" id="acEyebrow">Reader Account</div>
+          <div class="about-title" id="acTitle">Log In</div>
+        </div>
+        <button class="about-close" id="closeAccountBtn" aria-label="Close"> ✕ </button>
+      </div>
+
+      <!-- reset status banner: shown on the login view while a reset request is open in this browser -->
+      <div class="acc-banner" id="acResetBanner" hidden></div>
+
+      <!-- LOG IN -->
+      <form class="acc-view" data-view="login" novalidate>
+        <p class="acc-lead" id="acLoginLead">Log in to download books and keep your reading in one place.</p>
+        <label class="acc-field"><span>Email</span><input type="email" id="acLoginEmail" autocomplete="email" required></label>
+        <label class="acc-field"><span>Password</span><input type="password" id="acLoginPassword" autocomplete="current-password" required></label>
+        <div class="acc-msg" id="acLoginMsg" role="alert"></div>
+        <button type="submit" class="acc-primary" id="acLoginBtn">Log In</button>
+        <div class="acc-links">
+          <button type="button" class="acc-link" data-go="forgot">Forgot password?</button>
+          <button type="button" class="acc-link" data-go="register">Create an account</button>
+        </div>
+      </form>
+
+      <!-- CREATE ACCOUNT -->
+      <form class="acc-view" data-view="register" novalidate hidden>
+        <p class="acc-lead">Free for students, researchers and everyone interested in Pakistan's history.</p>
+        <label class="acc-field"><span>Name shown on your profile</span><input type="text" id="acRegName" autocomplete="nickname" maxlength="40" required></label>
+        <label class="acc-field"><span>Email <small>(you log in with this)</small></span><input type="email" id="acRegEmail" autocomplete="email" required></label>
+        <label class="acc-field"><span>Password <small>(at least 8 characters)</small></span><input type="password" id="acRegPassword" autocomplete="new-password" minlength="8" required></label>
+        <label class="acc-field"><span>Repeat password</span><input type="password" id="acRegPassword2" autocomplete="new-password" required></label>
+        <div class="acc-msg" id="acRegMsg" role="alert"></div>
+        <button type="submit" class="acc-primary" id="acRegBtn">Create Account</button>
+        <div class="acc-links"><button type="button" class="acc-link" data-go="login">I already have an account</button></div>
+      </form>
+
+      <!-- FORGOT PASSWORD -->
+      <form class="acc-view" data-view="forgot" novalidate hidden>
+        <p class="acc-lead">Enter your account's email. You will get a code to email to the archive admin. After the admin checks it, a temporary password appears here, in this browser.</p>
+        <label class="acc-field"><span>Email</span><input type="email" id="acForgotEmail" autocomplete="email" required></label>
+        <div class="acc-msg" id="acForgotMsg" role="alert"></div>
+        <button type="submit" class="acc-primary" id="acForgotBtn">Request Password Reset</button>
+        <div class="acc-links"><button type="button" class="acc-link" data-go="login">Back to log in</button></div>
+      </form>
+
+      <!-- RESET STATUS -->
+      <div class="acc-view" data-view="reset" hidden>
+        <div id="acResetBody"></div>
+        <div class="acc-msg" id="acResetMsg" role="alert"></div>
+        <div class="acc-links">
+          <button type="button" class="acc-link" id="acResetCheck">Check again</button>
+          <button type="button" class="acc-link" id="acResetCancel">Cancel this request</button>
+        </div>
+      </div>
+
+      <!-- SET NEW PASSWORD (after a temporary password) -->
+      <form class="acc-view" data-view="newpass" novalidate hidden>
+        <p class="acc-lead">You logged in with a temporary password. Set your own password now to continue. You can also change your name.</p>
+        <label class="acc-field"><span>Name shown on your profile</span><input type="text" id="acNewName" maxlength="40"></label>
+        <label class="acc-field"><span>New password <small>(at least 8 characters)</small></span><input type="password" id="acNewPass" autocomplete="new-password" required></label>
+        <label class="acc-field"><span>Repeat new password</span><input type="password" id="acNewPass2" autocomplete="new-password" required></label>
+        <div class="acc-msg" id="acNewMsg" role="alert"></div>
+        <button type="submit" class="acc-primary" id="acNewBtn">Save and Continue</button>
+      </form>
+
+      <!-- PROFILE -->
+      <div class="acc-view" data-view="profile" hidden>
+        <div class="acc-profile-head">
+          <div class="acc-avatar" id="acAvatar" aria-hidden="true">A</div>
+          <div>
+            <div class="acc-name" id="acProfileName"></div>
+            <div class="acc-email" id="acProfileEmail"></div>
+            <div class="acc-joined" id="acProfileJoined"></div>
+          </div>
+        </div>
+        <details class="acc-section">
+          <summary>Edit profile</summary>
+          <form id="acProfileForm" novalidate>
+            <label class="acc-field"><span>Name</span><input type="text" id="acEditName" maxlength="40"></label>
+            <label class="acc-field"><span>Email</span><input type="email" id="acEditEmail" autocomplete="email"></label>
+            <label class="acc-field acc-needpw" hidden><span>Current password <small>(needed to change your email)</small></span><input type="password" id="acEditPassword" autocomplete="current-password"></label>
+            <div class="acc-msg" id="acProfileMsg" role="alert"></div>
+            <button type="submit" class="acc-secondary">Save Changes</button>
+          </form>
+        </details>
+        <details class="acc-section">
+          <summary>Change password</summary>
+          <form id="acPassForm" novalidate>
+            <label class="acc-field"><span>Current password</span><input type="password" id="acCurPass" autocomplete="current-password"></label>
+            <label class="acc-field"><span>New password <small>(at least 8 characters)</small></span><input type="password" id="acChgPass" autocomplete="new-password"></label>
+            <label class="acc-field"><span>Repeat new password</span><input type="password" id="acChgPass2" autocomplete="new-password"></label>
+            <div class="acc-msg" id="acPassMsg" role="alert"></div>
+            <button type="submit" class="acc-secondary">Change Password</button>
+          </form>
+        </details>
+        <details class="acc-section acc-danger">
+          <summary>Delete account</summary>
+          <form id="acDeleteForm" novalidate>
+            <p class="acc-small">This permanently deletes your account and everything saved in it. Suggestions you sent stay with the archive.</p>
+            <label class="acc-field"><span>Password</span><input type="password" id="acDelPass" autocomplete="current-password"></label>
+            <div class="acc-msg" id="acDeleteMsg" role="alert"></div>
+            <button type="submit" class="acc-danger-btn">Delete My Account</button>
+          </form>
+        </details>
+        <button type="button" class="acc-primary acc-logout" id="acLogoutBtn">Log Out</button>
+      </div>
+    </div>
+  </div>
+</div>
 <div id="downloadsModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
   <div class="about-card dl-card">
     <div class="about-inner dl-inner">
@@ -171,7 +287,7 @@
         </div>
         <button class="about-close" id="closeDownloadsBtn" aria-label="Close"> ✕ </button>
       </div>
-      <p class="dl-intro">Each book downloads as a PDF of its <strong>digital text</strong>. The text was read from the scanned pages by computer, so it may contain some errors. Choose up to <span id="dlMax">5</span> books at a time.</p>
+      <p class="dl-intro">Each book downloads as a PDF of its <strong>digital text</strong>. The text was read from the scanned pages by computer, so it may contain some errors. Choose up to <span id="dlMax">5</span> books at a time. <span id="dlLoginNote">Downloading needs a free reader account.</span></p>
       <div class="dl-search-wrap">
         <input type="search" id="dlFilter" class="dl-filter" placeholder="Find a book by title…" aria-label="Find a book by title" autocomplete="off">
       </div>
@@ -291,7 +407,7 @@
     <div class="about-inner">
       <div class="about-header" style="margin-bottom:1.5rem">
         <div class="about-titles">
-          <div class="about-title">Update Credentials</div>
+          <div class="about-title">Admin Profile</div>
         </div>
         <button class="about-close" id="closeAdminCredsBtn" aria-label="Close credentials modal"> ✕ </button>
       </div>
@@ -299,12 +415,14 @@
         <div class="about-div-line"></div><div class="about-div-gem"></div><div class="about-div-line r"></div>
       </div>
       <div style="display:flex;flex-direction:column;gap:1rem;margin-bottom:1.5rem">
-        <input type="password" id="currentAdminPassword" class="admin-input" placeholder="Current Password" autocomplete="current-password">
-        <input type="text" id="newAdminUsername" class="admin-input" placeholder="New Username">
-        <input type="password" id="newAdminPassword" class="admin-input" placeholder="New Password (at least 10 characters)" autocomplete="new-password">
+        <label class="ap-label">Name<input type="text" id="adminDisplayName" class="admin-input" placeholder="Your name (optional)" autocomplete="name"></label>
+        <label class="ap-label">Email<input type="email" id="adminEmail" class="admin-input" placeholder="Shown to users who forget their password" autocomplete="email"></label>
+        <label class="ap-label">Username<input type="text" id="newAdminUsername" class="admin-input" placeholder="Admin login username" autocomplete="username"></label>
+        <label class="ap-label">New password<input type="password" id="newAdminPassword" class="admin-input" placeholder="Leave empty to keep the current one" autocomplete="new-password"></label>
+        <label class="ap-label">Current password <span class="ap-req">(required to save)</span><input type="password" id="currentAdminPassword" class="admin-input" placeholder="Current Password" autocomplete="current-password"></label>
         <div id="adminCredsMessage" style="font-size:0.8rem;display:none;"></div>
       </div>
-      <button id="doUpdateCredsBtn" class="admin-btn">Update</button>
+      <button id="doUpdateCredsBtn" class="admin-btn">Save Profile</button>
     </div>
   </div>
 </div>
@@ -341,7 +459,7 @@
                 <p style="color:rgba(255,255,255,0.5); font-size: 0.8rem;">Manage your digital repository and review community contributions.</p>
             </div>
             <div class="admin-head-actions">
-                <button id="btnChangeCreds" style="padding:0.4rem 0.8rem; background:transparent; border:1px solid rgba(200,168,75,0.4); color:var(--gold-2); border-radius:4px; cursor:pointer; font-size: 0.7rem; margin-right: 0.5rem;">Change Credentials</button>
+                <button id="btnChangeCreds" style="padding:0.4rem 0.8rem; background:transparent; border:1px solid rgba(200,168,75,0.4); color:var(--gold-2); border-radius:4px; cursor:pointer; font-size: 0.7rem; margin-right: 0.5rem;">Admin Profile</button>
                 <button id="tempSignOutBtn" style="padding:0.4rem 0.8rem; background:transparent; border:1px solid rgba(200,168,75,0.4); color:var(--gold-2); border-radius:4px; cursor:pointer; font-size: 0.7rem;">Sign Out</button>
             </div>
         </div>
@@ -350,6 +468,7 @@
         <div class="admin-tabs" style="display: flex; gap: 1rem;">
             <button class="admin-main-nav active" id="navReviewEdits">Review Suggested Edits</button>
             <button class="admin-main-nav" id="navManageCatalog">Manage Catalog (Upload / Delete)</button>
+            <button class="admin-main-nav" id="navUsers">Users &amp; Password Resets <span class="nav-badge" id="resetBadge" hidden></span></button>
         </div>
     </div>
     
@@ -407,6 +526,30 @@
                     <button id="btnBlockDownload" class="dl-perm-btn dl-block">Stop Download</button>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <!-- SECTION 3: USERS AND PASSWORD RESETS -->
+    <div id="adminUsersSection" class="au-section" style="display: none;">
+        <div class="au-card">
+            <div class="au-card-head">
+                <div>
+                    <div class="au-title">Password reset requests</div>
+                    <div class="au-sub">The user emails you a code from their account's email address. Check the sender is the email shown here, type the code they sent, then approve. Their temporary password then appears on their screen.</div>
+                </div>
+                <button class="au-refresh" id="btnRefreshResets">Refresh</button>
+            </div>
+            <div id="resetList" class="au-list"><div class="au-empty">Loading…</div></div>
+        </div>
+        <div class="au-card">
+            <div class="au-card-head">
+                <div>
+                    <div class="au-title">Registered users <span class="au-count" id="userCount"></span></div>
+                    <div class="au-sub">Delete an account that uses someone else's email or is misused.</div>
+                </div>
+                <input type="search" id="userFilter" class="au-filter" placeholder="Find by email or name" aria-label="Find a user by email or name">
+            </div>
+            <div id="userList" class="au-list"><div class="au-empty">Loading…</div></div>
         </div>
     </div>
 
@@ -472,7 +615,7 @@
     </div>
   </div>
 </div>
-<script src="app.js?v=2.3.0"></script>
+<script src="app.js?v=2.4.0"></script>
 <!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
     <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
         <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">

@@ -21,4 +21,8 @@ logs/
 # Executables and Downloaded Installers
 cloudflared.exe
 *.deb
-*.tgzPdf_Cache/
+*.tgz
+
+# Saved book PDFs (rebuilt automatically)
+Pdf_Cache/
+

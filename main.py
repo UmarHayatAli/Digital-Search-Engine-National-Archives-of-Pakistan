@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
-from typing import Literal
+from typing import Literal, Optional
 from passlib.context import CryptContext
 from jose import jwt, JWTError, ExpiredSignatureError
 from fastapi.responses import JSONResponse, FileResponse
@@ -112,9 +112,11 @@ class ResolveEditPayload(BaseModel):
     action: Literal["approve", "reject"]
 
 class UpdateCredentialsPayload(BaseModel):
-    new_username: str
-    new_password: str
-    current_password: str = ""  # required by the endpoint; missing gives "Current password is incorrect."
+    new_username: str = Field(max_length=200)
+    new_password: str = Field(default="", max_length=200)      # empty keeps the current password
+    current_password: str = Field(default="", max_length=200)  # always required
+    display_name: Optional[str] = Field(default=None, max_length=200)
+    email: Optional[str] = Field(default=None, max_length=300)
 
 # --- Audit log: who did what in the admin portal (one JSON object per line) ---
 AUDIT_LOG_FILE = os.path.join("logs", "admin_audit.log")
@@ -144,7 +146,29 @@ pdf_status = {"running": False, "last_run": None, "message": "Never run"}
 
 # --- Security & JWT Config ---
 import secrets
-SECRET_KEY = os.environ.get("JWT_SECRET_KEY", secrets.token_hex(32))
+def _load_secret_key() -> str:
+    """JWT_SECRET_KEY if set; otherwise a random key kept in logs/.jwt_secret (not in git), so visitors
+    stay logged in when the server restarts. Deleting that file logs everyone out."""
+    if os.environ.get("JWT_SECRET_KEY"):
+        return os.environ["JWT_SECRET_KEY"]
+    path = os.path.join("logs", ".jwt_secret")
+    try:
+        with open(path, encoding="utf-8") as f:
+            key = f.read().strip()
+            if len(key) >= 32:
+                return key
+    except OSError:
+        pass
+    key = secrets.token_hex(32)
+    try:
+        os.makedirs("logs", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(key)
+        os.chmod(path, 0o600)
+    except OSError as e:
+        print(f"[Security] Could not save the login key ({e}); visitors will be logged out on restart.")
+    return key
+SECRET_KEY = _load_secret_key()
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 120
 # 12 rounds; older 4-round hashes still verify and are re-hashed at the next successful login.
@@ -154,6 +178,31 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="admin/login")
 KNOWN_DEFAULT_PASSWORDS = {"admin123"}       # anyone logging in with these must set a new password first
 INITIAL_PASSWORD_FILE = os.path.join("logs", "initial_admin_password.txt")
 DUMMY_HASH = pwd_context.hash(secrets.token_hex(16))  # keeps unknown usernames as slow as wrong passwords
+
+# --- Rate limits per visitor address ---
+# uvicorn takes the real visitor address from the ngrok agent's X-Forwarded-For header
+# (it trusts 127.0.0.1 by default), so limits apply per visitor, not to ngrok as a whole.
+class RateLimiter:
+    def __init__(self, limit: int, window_seconds: int):
+        self.limit, self.window = limit, window_seconds
+        self.hits = collections.defaultdict(collections.deque)
+        self.lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.time()
+        with self.lock:
+            if len(self.hits) > 50000:  # never let memory grow without bound
+                self.hits.clear()
+            q = self.hits[key]
+            while q and now - q[0] > self.window:
+                q.popleft()
+            if len(q) >= self.limit:
+                return False
+            q.append(now)
+            return True
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 # --- Login throttling (in memory) ---
 LOGIN_LOCK_SECONDS = 15 * 60
@@ -338,12 +387,51 @@ def init_admin_db():
             )
         ''')
 
+        # Visitor accounts. They log in with email + password; username is only shown on the profile.
+        # temp_password_*: a one-time password issued after the admin approves a password reset.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                username TEXT NOT NULL,
+                hashed_password TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                token_version INTEGER NOT NULL DEFAULT 0,
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                temp_password_hash TEXT,
+                temp_expires REAL
+            )
+        ''')
+        # Password reset requests. The admin approves one after the user emails the code from the
+        # account's address. Only the browser that asked (it holds the secret) can collect the
+        # temporary password; the server keeps only a hash of that secret.
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                user_id INTEGER,
+                code TEXT NOT NULL,
+                secret_hash TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at REAL NOT NULL,
+                decided_at REAL,
+                decided_by TEXT
+            )
+        ''')
+        edit_columns = [r[1] for r in cursor.execute("PRAGMA table_info(pending_edits)").fetchall()]
+        if "user_id" not in edit_columns:
+            cursor.execute("ALTER TABLE pending_edits ADD COLUMN user_id INTEGER")
+
         # Existing databases get the new column; current admins are not forced to change anything
         columns = [r[1] for r in cursor.execute("PRAGMA table_info(admin_users)").fetchall()]
         if "must_change_password" not in columns:
             cursor.execute("ALTER TABLE admin_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
         if "token_version" not in columns:
             cursor.execute("ALTER TABLE admin_users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+        if "display_name" not in columns:
+            cursor.execute("ALTER TABLE admin_users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+        if "email" not in columns:
+            cursor.execute("ALTER TABLE admin_users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
 
         cursor.execute("SELECT COUNT(*) FROM admin_users")
         if cursor.fetchone()[0] == 0:
@@ -646,7 +734,7 @@ def login_admin(request: Request, req: OAuth2PasswordRequestForm = Depends()):
         expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
         # "tv" ties the token to the account's token_version: raising it (password change, sign out)
         # makes every earlier token for this account stop working at once.
-        to_encode = {"sub": req.username, "exp": expire, "pwc": must_change, "tv": row[2]}
+        to_encode = {"sub": req.username, "typ": "admin", "exp": expire, "pwc": must_change, "tv": row[2]}
         encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
         return {"access_token": encoded_jwt, "token_type": "bearer", "must_change_password": must_change}
@@ -660,7 +748,7 @@ def _decode_admin_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Token expired — please log in again.")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid token.")
-    if payload.get("sub") is None:
+    if payload.get("sub") is None or payload.get("typ") == "user":   # a visitor's token never opens the admin portal
         raise HTTPException(status_code=401, detail="Invalid token.")
     # The account must still exist under this name with the same token version
     conn = get_db_connection()
@@ -692,29 +780,56 @@ def validate_new_credentials(username: str, password: str):
     if password in KNOWN_DEFAULT_PASSWORDS or password.lower() == username.lower():
         raise HTTPException(status_code=400, detail="Choose a password that is not the default or the username.")
 
+@app.get("/admin/profile")
+def get_admin_profile(current_admin: str = Depends(get_admin_for_password_change)):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT username, display_name, email, must_change_password FROM admin_users WHERE username = ?",
+                           (current_admin,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise HTTPException(status_code=401, detail="Session ended — please log in again.")
+    return {"username": row[0], "display_name": row[1], "email": row[2], "must_change_password": bool(row[3])}
+
 @app.post("/admin/credentials/update")
 def update_admin_credentials(payload: UpdateCredentialsPayload, current_admin: str = Depends(get_admin_for_password_change)):
+    """Admin Profile: name, email, username and (optionally) password. The current password is always required."""
     new_username = payload.new_username.strip()
-    validate_new_credentials(new_username, payload.new_password)
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        row = cursor.execute("SELECT hashed_password FROM admin_users WHERE username = ?", (current_admin,)).fetchone()
+        row = cursor.execute("SELECT hashed_password, must_change_password, display_name, email FROM admin_users WHERE username = ?",
+                             (current_admin,)).fetchone()
         # A stolen or forgotten-open session must not be enough to take over the account
         if not row or not pwd_context.verify(payload.current_password, row[0]):
             raise HTTPException(status_code=401, detail="Current password is incorrect.")
-        hashed_pw = pwd_context.hash(payload.new_password)
+        if row[1] and not payload.new_password:
+            raise HTTPException(status_code=400, detail="Set a new password (at least 10 characters).")
+        if payload.new_password:
+            validate_new_credentials(new_username, payload.new_password)
+        elif not new_username or len(new_username) > 64:
+            raise HTTPException(status_code=400, detail="Username must be 1 to 64 characters.")
+        display_name = row[2] if payload.display_name is None else " ".join(payload.display_name.split())[:80]
+        email = row[3] if payload.email is None else normalize_email(payload.email)
+        if email:
+            validate_email(email)
+        relogin = bool(payload.new_password) or new_username != current_admin
+        hashed_pw = pwd_context.hash(payload.new_password) if payload.new_password else row[0]
         cursor.execute(
-            "UPDATE admin_users SET username = ?, hashed_password = ?, must_change_password = 0, "
-            "token_version = token_version + 1 WHERE username = ?",   # signs out every existing session
-            (new_username, hashed_pw, current_admin)
+            "UPDATE admin_users SET username = ?, hashed_password = ?, display_name = ?, email = ?, "
+            "must_change_password = CASE WHEN ? THEN 0 ELSE must_change_password END, "
+            "token_version = token_version + ? WHERE username = ?",   # a new password or username signs out every session
+            (new_username, hashed_pw, display_name, email, int(bool(payload.new_password)), int(relogin), current_admin)
         )
         conn.commit()
-        audit("credentials_changed", username=current_admin, new_username=new_username)
-        if os.path.exists(INITIAL_PASSWORD_FILE):
+        audit("credentials_changed", username=current_admin, new_username=new_username,
+              password_changed=bool(payload.new_password), email_changed=email != row[3])
+        if payload.new_password and os.path.exists(INITIAL_PASSWORD_FILE):
             try: os.remove(INITIAL_PASSWORD_FILE)
             except OSError: pass
-        return {"status": "success", "message": "Credentials updated successfully."}
+        return {"status": "success", "relogin": relogin,
+                "message": "Profile updated. Please log in again." if relogin else "Profile updated."}
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=400, detail="Username already exists.")
     except HTTPException:
@@ -1142,6 +1257,417 @@ def get_all_books():
     return {"books": books}
 
 # =====================================================================
+# VISITOR ACCOUNTS
+# Visitors log in with email + password. Their tokens carry typ "user" and can never open the admin
+# portal (admin tokens are checked for that), and admin tokens are not accepted here.
+# =====================================================================
+USER_TOKEN_DAYS = 30
+EMAIL_RE = re.compile(r"^[^@\s<>]{1,64}@[^@\s<>]+\.[^@\s<>]{2,}$")
+USER_LOGIN_LIMIT_PER_EMAIL = 5      # wrong passwords for one account, then 15 minutes locked
+USER_LOGIN_LIMIT_PER_CLIENT = 60    # per address: high, because a whole campus can share one Wi-Fi address
+RESET_VALID_HOURS = 24              # how long an approved reset's temporary password works
+RESET_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O or 1/I: easy to read and type
+MAX_PENDING_RESETS = 500
+
+register_limiter = RateLimiter(30, 3600)          # new accounts per address per hour
+reset_request_limiter = RateLimiter(10, 3600)
+reset_status_limiter = RateLimiter(240, 3600)
+user_download_limiter = RateLimiter(20, 3600)     # books per account per hour
+
+user_scheme = OAuth2PasswordBearer(tokenUrl="api/users/login")
+user_scheme_optional = OAuth2PasswordBearer(tokenUrl="api/users/login", auto_error=False)
+
+class RegisterPayload(BaseModel):
+    email: str = Field(max_length=300)
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+class UserLoginPayload(BaseModel):
+    email: str = Field(max_length=300)
+    password: str = Field(max_length=200)
+
+class ProfilePayload(BaseModel):
+    username: str = Field(max_length=200)
+    email: str = Field(max_length=300)
+    current_password: str = Field(default="", max_length=200)   # needed only to change the email
+
+class UserPasswordPayload(BaseModel):
+    current_password: str = Field(default="", max_length=200)   # not needed right after a temporary password
+    new_password: str = Field(max_length=200)
+
+class DeleteAccountPayload(BaseModel):
+    password: str = Field(max_length=200)
+
+class ResetRequestPayload(BaseModel):
+    email: str = Field(max_length=300)
+
+class ResetStatusPayload(BaseModel):
+    request_id: int
+    secret: str = Field(max_length=200)
+
+class ResolveResetPayload(BaseModel):
+    request_id: int
+    action: Literal["approve", "reject"]
+    code: str = Field(default="", max_length=50)
+
+class AdminDeleteUserPayload(BaseModel):
+    password: str = Field(max_length=200)
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+def validate_email(email: str):
+    if len(email) > 254 or not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+
+def clean_username(name: str) -> str:
+    name = " ".join((name or "").split())
+    if not 2 <= len(name) <= 40 or any(ord(ch) < 32 for ch in name):
+        raise HTTPException(status_code=400, detail="Username must be 2 to 40 characters.")
+    return name
+
+def validate_user_password(password: str, email: str = ""):
+    if len(password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Password is too long (72 bytes at most).")
+    if email and password.strip().lower() == email.lower():
+        raise HTTPException(status_code=400, detail="Your password cannot be your email address.")
+
+def make_user_token(user_id: int, token_version: int, must_change: bool) -> str:
+    expire = datetime.utcnow() + timedelta(days=USER_TOKEN_DAYS)
+    return jwt.encode({"sub": f"user:{user_id}", "typ": "user", "tv": token_version, "pwc": bool(must_change), "exp": expire},
+                      SECRET_KEY, algorithm=ALGORITHM)
+
+def _user_profile(row) -> dict:
+    # row: id, email, username, created_at, must_change_password
+    return {"id": row[0], "email": row[1], "username": row[2], "joined": row[3], "must_change_password": bool(row[4])}
+
+def _decode_user_token(token: str) -> dict:
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"leeway": 60})
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Your session has expired. Please log in again.")
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    sub = str(payload.get("sub", ""))
+    if payload.get("typ") != "user" or not sub.startswith("user:") or not sub[5:].isdigit():
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, email, username, created_at, must_change_password, token_version FROM users WHERE id = ?",
+                           (int(sub[5:]),)).fetchone()
+    finally:
+        conn.close()
+    if row is None or payload.get("tv") != row[5]:
+        raise HTTPException(status_code=401, detail="Your session ended. Please log in again.")
+    return _user_profile(row)
+
+def get_current_user(token: str = Depends(user_scheme)) -> dict:
+    user = _decode_user_token(token)
+    if user["must_change_password"]:
+        raise HTTPException(status_code=403, detail="Please set a new password first.")
+    return user
+
+def get_user_for_password_change(token: str = Depends(user_scheme)) -> dict:
+    return _decode_user_token(token)
+
+def get_optional_user(token: Optional[str] = Depends(user_scheme_optional)):
+    if not token:
+        return None
+    try:
+        user = _decode_user_token(token)
+    except HTTPException:
+        return None
+    return None if user["must_change_password"] else user
+
+def _login_response(user_row, must_change: bool, token_version: int) -> dict:
+    profile = _user_profile((user_row[0], user_row[1], user_row[2], user_row[3], must_change))
+    return {"access_token": make_user_token(user_row[0], token_version, must_change), "token_type": "bearer",
+            "must_change_password": must_change, "user": profile}
+
+@app.post("/api/users/register")
+def register_user(payload: RegisterPayload, request: Request):
+    if not register_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"detail": "Too many new accounts from this network. Please try again later."})
+    email = normalize_email(payload.email)
+    validate_email(email)
+    username = clean_username(payload.username)
+    validate_user_password(payload.password, email)
+    conn = get_db_connection()
+    try:
+        try:
+            cur = conn.execute("INSERT INTO users (email, username, hashed_password) VALUES (?, ?, ?)",
+                               (email, username, pwd_context.hash(payload.password)))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="An account with this email already exists. Log in instead, or use Forgot password.")
+        row = conn.execute("SELECT id, email, username, created_at FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    finally:
+        conn.close()
+    audit("user_registered", user_id=row[0], email=email, ip=client_ip(request))
+    return _login_response(row, False, 0)
+
+@app.post("/api/users/login")
+def login_user(payload: UserLoginPayload, request: Request):
+    now = time.time()
+    email = normalize_email(payload.email)
+    ip = client_ip(request)
+    keys = [(("uemail", email), USER_LOGIN_LIMIT_PER_EMAIL), (("uclient", ip), USER_LOGIN_LIMIT_PER_CLIENT)]
+
+    def locked_response(wait: int):
+        return JSONResponse(status_code=429, headers={"Retry-After": str(wait)}, content={
+            "detail": f"Too many failed attempts. Try again in {wait // 60 + 1} minutes.", "retry_after": wait})
+
+    wait = _login_seconds_locked(keys, now)
+    if wait:
+        return locked_response(wait)
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, email, username, created_at, hashed_password, must_change_password, token_version, "
+                           "temp_password_hash, temp_expires FROM users WHERE email = ?", (email,)).fetchone()
+        valid, new_hash = pwd_context.verify_and_update(payload.password, row[4] if row else DUMMY_HASH)
+        used_temp = False
+        if row and not valid and row[7] and (row[8] or 0) > now and pwd_context.verify(payload.password, row[7]):
+            used_temp = True
+        if not row or not (valid or used_temp):
+            _record_login_failure(keys, now)
+            audit("user_login_failed", email=email, ip=ip)
+            wait = _login_seconds_locked(keys, now)
+            if wait:
+                return locked_response(wait)
+            return JSONResponse(status_code=401, content={"detail": "Incorrect email or password.",
+                                                          "attempts_left": _login_attempts_left(keys)})
+        _clear_login_failures(keys)
+        if used_temp:
+            # One use only: the temporary password is wiped and a new password must be set now
+            conn.execute("UPDATE users SET temp_password_hash = NULL, temp_expires = NULL, must_change_password = 1 WHERE id = ?", (row[0],))
+            conn.execute("UPDATE password_resets SET status = 'used' WHERE user_id = ? AND status = 'approved'", (row[0],))
+            must_change = True
+        else:
+            # Remembered the password after all: an open reset for this account is no longer needed
+            conn.execute("UPDATE users SET temp_password_hash = NULL, temp_expires = NULL, hashed_password = ? WHERE id = ?",
+                         (new_hash or row[4], row[0]))
+            conn.execute("UPDATE password_resets SET status = 'cancelled' WHERE user_id = ? AND status IN ('pending', 'approved')", (row[0],))
+            must_change = bool(row[5])
+        conn.commit()
+        audit("user_login", user_id=row[0], ip=ip, temporary_password=used_temp)
+        return _login_response(row, must_change, row[6])
+    finally:
+        conn.close()
+
+@app.get("/api/users/me")
+def get_my_profile(user: dict = Depends(get_user_for_password_change)):
+    return user
+
+@app.post("/api/users/me/profile")
+def update_my_profile(payload: ProfilePayload, user: dict = Depends(get_current_user)):
+    username = clean_username(payload.username)
+    email = normalize_email(payload.email)
+    validate_email(email)
+    conn = get_db_connection()
+    try:
+        if email != user["email"]:
+            row = conn.execute("SELECT hashed_password FROM users WHERE id = ?", (user["id"],)).fetchone()
+            if not row or not pwd_context.verify(payload.current_password, row[0]):
+                raise HTTPException(status_code=401, detail="Enter your current password to change your email.")
+        try:
+            conn.execute("UPDATE users SET username = ?, email = ? WHERE id = ?", (username, email, user["id"]))
+            conn.commit()
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Another account already uses this email.")
+        row = conn.execute("SELECT id, email, username, created_at, must_change_password FROM users WHERE id = ?", (user["id"],)).fetchone()
+    finally:
+        conn.close()
+    if email != user["email"]:
+        audit("user_email_changed", user_id=user["id"], old=user["email"], new=email)
+    return _user_profile(row)
+
+@app.post("/api/users/me/password")
+def change_my_password(payload: UserPasswordPayload, user: dict = Depends(get_user_for_password_change)):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT hashed_password FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not user["must_change_password"] and not pwd_context.verify(payload.current_password, row[0]):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        validate_user_password(payload.new_password, user["email"])
+        conn.execute("UPDATE users SET hashed_password = ?, must_change_password = 0, temp_password_hash = NULL, "
+                     "temp_expires = NULL, token_version = token_version + 1 WHERE id = ?",   # other devices are logged out
+                     (pwd_context.hash(payload.new_password), user["id"]))
+        conn.commit()
+        row = conn.execute("SELECT id, email, username, created_at, must_change_password, token_version FROM users WHERE id = ?",
+                           (user["id"],)).fetchone()
+    finally:
+        conn.close()
+    audit("user_password_changed", user_id=user["id"])
+    return {"access_token": make_user_token(row[0], row[5], False), "token_type": "bearer", "user": _user_profile(row)}
+
+USER_DATA_TABLES = []   # personal tables keyed by user_id (bookmarks etc.) add themselves here
+
+def _delete_user_data(conn, user_id: int):
+    for table in USER_DATA_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+    conn.execute("UPDATE pending_edits SET user_id = NULL WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+@app.delete("/api/users/me")
+def delete_my_account(payload: DeleteAccountPayload, user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT hashed_password FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not row or not pwd_context.verify(payload.password, row[0]):
+            raise HTTPException(status_code=401, detail="Password is incorrect.")
+        with conn:
+            _delete_user_data(conn, user["id"])
+    finally:
+        conn.close()
+    audit("user_deleted_self", user_id=user["id"], email=user["email"])
+    return {"status": "deleted"}
+
+# --- Forgot password: request -> user emails the code to the admin -> admin approves -> temporary password
+def _hash_secret(secret: str) -> str:
+    import hashlib
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+def _normalize_code(code: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", code or "").upper()
+
+def _admin_contact_email(conn) -> str:
+    row = conn.execute("SELECT email FROM admin_users WHERE email != '' ORDER BY id LIMIT 1").fetchone()
+    return row[0] if row else ""
+
+@app.get("/api/contact")
+def get_contact():
+    conn = get_db_connection()
+    try:
+        return {"admin_email": _admin_contact_email(conn)}
+    finally:
+        conn.close()
+
+@app.post("/api/users/password-reset/request")
+def request_password_reset(payload: ResetRequestPayload, request: Request):
+    if not reset_request_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"detail": "Too many reset requests from this network. Please try again later."})
+    email = normalize_email(payload.email)
+    validate_email(email)
+    raw = "".join(secrets.choice(RESET_CODE_CHARS) for _ in range(8))
+    code = f"{raw[:4]}-{raw[4:]}"
+    secret = secrets.token_urlsafe(32)
+    conn = get_db_connection()
+    try:
+        if conn.execute("SELECT COUNT(*) FROM password_resets WHERE status = 'pending'").fetchone()[0] >= MAX_PENDING_RESETS:
+            return JSONResponse(status_code=503, content={"detail": "Too many requests are waiting for review. Please try again later."})
+        user = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        with conn:
+            # A newer request replaces an older one for the same email (the old code stops working)
+            conn.execute("UPDATE password_resets SET status = 'replaced' WHERE email = ? AND status IN ('pending', 'approved')", (email,))
+            cur = conn.execute("INSERT INTO password_resets (email, user_id, code, secret_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                               (email, user[0] if user else None, code, _hash_secret(secret), time.time()))
+        # The same answer whether or not an account exists, so this cannot reveal who has one.
+        # (The admin sees "no account" for such a request and rejects it.)
+        audit("password_reset_requested", email=email, account_exists=bool(user), ip=client_ip(request))
+        return {"request_id": cur.lastrowid, "secret": secret, "code": code, "email": email,
+                "status": "pending", "admin_email": _admin_contact_email(conn)}
+    finally:
+        conn.close()
+
+@app.post("/api/users/password-reset/status")
+def password_reset_status(payload: ResetStatusPayload, request: Request):
+    import hmac
+    if not reset_status_limiter.allow(client_ip(request)):
+        return JSONResponse(status_code=429, content={"detail": "Please wait a little before checking again."})
+    now = time.time()
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, email, user_id, code, status, decided_at, secret_hash FROM password_resets WHERE id = ?",
+                           (payload.request_id,)).fetchone()
+        if not row or not hmac.compare_digest(row[6], _hash_secret(payload.secret)):
+            raise HTTPException(status_code=404, detail="This reset request was not found. Please make a new one.")
+        view = {"request_id": row[0], "email": row[1], "code": row[3], "status": row[4], "admin_email": _admin_contact_email(conn)}
+        if row[4] != "approved":
+            return view
+        expires = (row[5] or now) + RESET_VALID_HOURS * 3600
+        if now > expires or row[2] is None:
+            conn.execute("UPDATE password_resets SET status = 'expired' WHERE id = ?", (row[0],))
+            conn.commit()
+            view["status"] = "expired"
+            return view
+        # Shown in this browser only, and a new one each time it is fetched (the previous one stops
+        # working), so a readable copy is never stored anywhere.
+        temp = "-".join("".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(4)) for _ in range(3))
+        conn.execute("UPDATE users SET temp_password_hash = ?, temp_expires = ? WHERE id = ?", (pwd_context.hash(temp), expires, row[2]))
+        conn.commit()
+        view.update(temp_password=temp, expires_at=int(expires))
+        return view
+    finally:
+        conn.close()
+
+@app.get("/admin/password-resets")
+def list_password_resets(admin: str = Depends(get_current_admin)):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT r.id, r.email, r.created_at, u.id, u.username FROM password_resets r "
+                            "LEFT JOIN users u ON u.id = r.user_id WHERE r.status = 'pending' ORDER BY r.created_at").fetchall()
+    finally:
+        conn.close()
+    # The code is not sent: the admin types the code from the user's email and the server compares
+    return {"requests": [{"request_id": r[0], "email": r[1], "requested_at": int(r[2]), "account_exists": r[3] is not None,
+                          "username": r[4] or ""} for r in rows]}
+
+@app.post("/admin/password-resets/resolve")
+def resolve_password_reset(payload: ResolveResetPayload, admin: str = Depends(get_current_admin)):
+    import hmac
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT r.id, r.email, r.user_id, r.code, r.status, u.email FROM password_resets r "
+                           "LEFT JOIN users u ON u.id = r.user_id WHERE r.id = ?", (payload.request_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Request not found.")
+        if row[4] != "pending":
+            raise HTTPException(status_code=409, detail=f"This request is no longer waiting (it was {row[4]}).")
+        if payload.action == "approve":
+            if row[2] is None or (row[5] or "").lower() != row[1].lower():
+                raise HTTPException(status_code=409, detail="No account uses this email. Reject this request.")
+            if not hmac.compare_digest(_normalize_code(payload.code), _normalize_code(row[3])):
+                raise HTTPException(status_code=400, detail="The code does not match this request. Check the code in the user's email.")
+        status_value = "approved" if payload.action == "approve" else "rejected"
+        conn.execute("UPDATE password_resets SET status = ?, decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'",
+                     (status_value, time.time(), admin, row[0]))
+        conn.commit()
+    finally:
+        conn.close()
+    audit(f"password_reset_{status_value}", username=admin, request_id=payload.request_id, email=row[1])
+    return {"status": status_value}
+
+@app.get("/admin/users")
+def list_users(admin: str = Depends(get_current_admin)):
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT id, email, username, created_at FROM users ORDER BY id DESC LIMIT 2000").fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    finally:
+        conn.close()
+    return {"total": total, "users": [{"id": r[0], "email": r[1], "username": r[2], "joined": r[3]} for r in rows]}
+
+@app.delete("/admin/users/{user_id}")
+def admin_delete_user(user_id: int, payload: AdminDeleteUserPayload, admin: str = Depends(get_current_admin)):
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT hashed_password FROM admin_users WHERE username = ?", (admin,)).fetchone()
+        if not row or not pwd_context.verify(payload.password, row[0]):
+            raise HTTPException(status_code=401, detail="Incorrect admin password.")
+        user = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found.")
+        with conn:
+            _delete_user_data(conn, user_id)
+    finally:
+        conn.close()
+    audit("user_deleted_by_admin", username=admin, user_id=user_id, email=user[0])
+    return {"status": "deleted"}
+
+# =====================================================================
 # BOOK DOWNLOADS (digital text PDF)
 # A book's PDF is built from its text (OCR text, with approved corrections) once, saved in Pdf_Cache,
 # and reused until the book's text changes. Building is slow work for the server, so at most
@@ -1272,8 +1798,8 @@ def list_downloadable_books():
     return {"books": books, "max_per_download": MAX_BOOKS_PER_DOWNLOAD}
 
 @app.get("/api/downloads/book/{book_id}")
-def download_public_book(book_id: str, request: Request):
-    # NOTE: once user accounts exist (next step), this will also require a logged-in user.
+def download_public_book(book_id: str, request: Request, user: dict = Depends(get_current_user)):
+    """Logged-in visitors only."""
     conn = get_db_connection()
     try:
         row = conn.execute("SELECT allow_download FROM book_settings WHERE book_id = ?", (book_id,)).fetchone()
@@ -1281,7 +1807,7 @@ def download_public_book(book_id: str, request: Request):
         conn.close()
     if not row or not row[0] or book_id not in get_all_books()["books"]:
         raise HTTPException(status_code=403, detail="This book is not available for download.")
-    if not download_limiter.allow(client_ip(request)):
+    if not user_download_limiter.allow(f"user:{user['id']}") or not download_limiter.allow(client_ip(request)):
         return JSONResponse(status_code=429, content={"detail": "Download limit reached (20 books per hour). Please try again later."})
     try:
         path = get_book_pdf(book_id)
@@ -1383,35 +1909,10 @@ def delete_selected_books(payload: DeleteBooksPayload, admin: str = Depends(get_
     finally:
         conn.close()
 
-# --- Rate limits per visitor address ---
-# uvicorn takes the real visitor address from the ngrok agent's X-Forwarded-For header
-# (it trusts 127.0.0.1 by default), so limits apply per visitor, not to ngrok as a whole.
-class RateLimiter:
-    def __init__(self, limit: int, window_seconds: int):
-        self.limit, self.window = limit, window_seconds
-        self.hits = collections.defaultdict(collections.deque)
-        self.lock = threading.Lock()
-
-    def allow(self, key: str) -> bool:
-        now = time.time()
-        with self.lock:
-            if len(self.hits) > 50000:  # never let memory grow without bound
-                self.hits.clear()
-            q = self.hits[key]
-            while q and now - q[0] > self.window:
-                q.popleft()
-            if len(q) >= self.limit:
-                return False
-            q.append(now)
-            return True
-
-def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
-
 page_text_limiter = RateLimiter(180, 60)      # the reader also prefetches neighbouring pages
 search_limiter = RateLimiter(30, 60)
 suggestion_limiter = RateLimiter(10, 600)
-download_limiter = RateLimiter(20, 3600)  # books per visitor per hour
+download_limiter = RateLimiter(300, 3600)  # books per address per hour (a whole campus can share one address)
 MAX_PENDING_SUGGESTIONS = 1000
 
 @app.get("/search")
