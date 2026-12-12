@@ -339,6 +339,7 @@ document.addEventListener('DOMContentLoaded', () => {
     metaBookTitle.textContent=pd[0].book_id;
     metaPageNum.textContent=pd[0].page_number.replace('_',' ').toUpperCase();
     documentMetadata.style.display='flex';
+    renderFindingAid(idx);
     resultCounter.textContent=`${idx+1} of ${pageGroups.length}`;
     resultCounter.style.display='inline-block';
     prevBtn.style.display=idx>0?'inline-block':'none';
@@ -372,6 +373,68 @@ document.addEventListener('DOMContentLoaded', () => {
     if (nextGroup && nextGroup.length) fetchPageImage(nextGroup[0].book_id, parseInt(nextGroup[0].page_number, 10));
   }
   
+  // --- The current result as a finding-aid entry: reference, matched lines, and the other pages found ---
+  // Presentation only; it uses the search response already held in pageGroups.
+  const metaRef = document.getElementById('metaRef');
+  const metaLines = document.getElementById('metaLines');
+  const metaIndex = document.getElementById('metaIndex');
+  const metaIndexList = document.getElementById('metaIndexList');
+  const metaOpenBtn = document.getElementById('metaOpenBtn');
+  if (metaOpenBtn) metaOpenBtn.addEventListener('click', () => leftImageContainer.click());
+  function refCode(bookId) {
+    const words = String(bookId).replace(/_/g, ' ').split(/\s+/);
+    const letters = words.filter(w => /^\p{L}/u.test(w) && !/^(of|the|and|a|an|in|on|for|to)$/i.test(w))
+                         .map(w => w.charAt(0).toUpperCase()).join('').slice(0, 4) || 'NA';
+    const year = (String(bookId).match(/\d{4}/) || [''])[0];
+    return letters + (year ? '-' + year : '');
+  }
+  const pad3 = n => String(n).padStart(3, '0');
+  function renderFindingAid(idx) {
+    if (!metaRef || !metaLines || !metaIndexList) return;
+    const pd = pageGroups[idx] || [];
+    const bookId = pd[0] ? pd[0].book_id : '', pageNo = pd[0] ? parseInt(pd[0].page_number, 10) || 0 : 0;
+    metaRef.textContent = `Ref. ${refCode(bookId)} · P.${pad3(pageNo)}`;
+    // Matched lines, with the search words marked (no keyword: the first lines of the page)
+    const clean = t => String(t).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const terms = new Set(String(currentSearchQuery || '').split(/\s+/).map(clean).filter(Boolean));
+    const seen = new Set(), lines = [];
+    pd.forEach(item => { const t = String(item.word || '').trim(); if (t && !seen.has(t)) { seen.add(t); lines.push(t); } });
+    metaLines.innerHTML = '';
+    lines.slice(0, 4).forEach(text => {
+      const li = document.createElement('li');
+      text.split(/(\s+)/).forEach(part => {
+        if (!part) return;
+        const c = clean(part);
+        if (/^\s+$/.test(part) || ![...terms].some(t => c === t || (t.length > 2 && c.startsWith(t)))) { li.appendChild(document.createTextNode(part)); return; }
+        const mark = document.createElement('span'); mark.className = 'highlight-word'; mark.textContent = part; li.appendChild(mark);
+      });
+      metaLines.appendChild(li);
+    });
+    if (lines.length > 4) { const more = document.createElement('li'); more.className = 'meta-more'; more.textContent = `and ${lines.length - 4} more matching line${lines.length - 4 === 1 ? '' : 's'} on this page`; metaLines.appendChild(more); }
+    metaLines.hidden = !lines.length || !terms.size;
+    // Every page found by this search, as index rows
+    metaIndexList.innerHTML = '';
+    metaIndex.hidden = pageGroups.length < 2;
+    const start = Math.max(0, Math.min(idx - 3, pageGroups.length - 8)), end = Math.min(pageGroups.length, start + 8);
+    for (let i = start; i < end; i++) {
+      const g = pageGroups[i]; if (!g || !g.length) continue;
+      const row = document.createElement('li');
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'mi-row' + (i === idx ? ' current' : '');
+      if (i === idx) b.setAttribute('aria-current', 'true');
+      const n = document.createElement('span'); n.className = 'mi-n'; n.textContent = String(i + 1).padStart(2, '0');
+      const t = document.createElement('span'); t.className = 'mi-title'; t.textContent = String(g[0].book_id).replace(/_/g, ' ');
+      const pgEl = document.createElement('span'); pgEl.className = 'mi-page'; pgEl.textContent = `p. ${parseInt(g[0].page_number, 10) || g[0].page_number}`;
+      b.append(n, t, pgEl);
+      b.addEventListener('click', () => {
+        if (i === currentIndex) return;
+        currentIndex = i; sessionStorage.setItem('searchPageIdx', currentIndex); renderPage(currentIndex);
+      });
+      row.appendChild(b); metaIndexList.appendChild(row);
+    }
+    const cnt = document.getElementById('metaIndexCount');
+    if (cnt) cnt.textContent = pageGroups.length > end - start ? `${start + 1}–${end} of ${pageGroups.length}` : `${pageGroups.length} pages`;
+  }
+
   function drawHL(imgEl, coords, overlayEl) {
     overlayEl.innerHTML = '';
   }
@@ -1278,7 +1341,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modalImage.src = r.objectUrl;
         } else {
             modalImage.removeAttribute('src');
-            if (modalHighlightOverlay) modalHighlightOverlay.innerHTML = '<div style="color:#ff6b6b; text-align:center; padding-top:40%;">Page image not available</div>';
+            if (modalHighlightOverlay) modalHighlightOverlay.innerHTML = '<div class="rm-img-missing">Page image not available</div>';
         }
     });
     loadDigitalPage(bookId, `page_${page}.jpg`, viewId);
@@ -1519,11 +1582,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderFormattedDocument(container, paragraphs, medH, disableHighlight) {
     container.innerHTML = '';
     const docWrapper = document.createElement('div');
-    docWrapper.style.fontFamily = "'Playfair Display', serif";
-    docWrapper.style.fontSize = '1.1rem';
-    docWrapper.style.lineHeight = '1.7';
-    docWrapper.style.color = 'var(--ink-2)';
-    docWrapper.style.textAlign = 'left';
+    docWrapper.className = 'rm-doc';   // reading typography lives in styles.css
     
     const flat = [];
     paragraphs.forEach((para, pIdx) => {
@@ -1971,12 +2030,12 @@ document.addEventListener('DOMContentLoaded', () => {
       const newUsername = newAdminUsername.value.trim();
       const newPassword = newAdminPassword.value;
       const mustChange = sessionStorage.getItem('mustChangePassword') === 'true';
-      if (!currentPassword) return adminCredsNote('Enter your current password to save.', '#ff6b6b');
-      if (!newUsername) return adminCredsNote('Username cannot be empty.', '#ff6b6b');
-      if (mustChange && !newPassword) return adminCredsNote('Set a new password (at least 10 characters).', '#ff6b6b');
-      if (newPassword && newPassword.length < 10) return adminCredsNote('New password must be at least 10 characters.', '#ff6b6b');
+      if (!currentPassword) return adminCredsNote('Enter your current password to save.', 'var(--seal)');
+      if (!newUsername) return adminCredsNote('Username cannot be empty.', 'var(--seal)');
+      if (mustChange && !newPassword) return adminCredsNote('Set a new password (at least 10 characters).', 'var(--seal)');
+      if (newPassword && newPassword.length < 10) return adminCredsNote('New password must be at least 10 characters.', 'var(--seal)');
       const email = adminEmail.value.trim();
-      if (email && !/^[^@\s<>]{1,64}@[^@\s<>]+\.[^@\s<>]{2,}$/.test(email)) return adminCredsNote('Enter a valid email address (or leave it empty).', '#ff6b6b');
+      if (email && !/^[^@\s<>]{1,64}@[^@\s<>]+\.[^@\s<>]{2,}$/.test(email)) return adminCredsNote('Enter a valid email address (or leave it empty).', 'var(--seal)');
       doUpdateCredsBtn.disabled = true;
       doUpdateCredsBtn.textContent = 'Saving...';
       try {
@@ -1989,7 +2048,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Update failed');
           if (data.relogin) {
-              adminCredsNote('Profile saved. Please log in again.', '#5fdd9d');
+              adminCredsNote('Profile saved. Please log in again.', 'var(--success)');
               sessionStorage.removeItem('mustChangePassword');
               setTimeout(() => {
                   adminCredsModal.classList.remove('open');
@@ -1998,12 +2057,12 @@ document.addEventListener('DOMContentLoaded', () => {
                   adminLoginModal.classList.add('open');
               }, 2000);
           } else {
-              adminCredsNote('Profile saved.', '#5fdd9d');
+              adminCredsNote('Profile saved.', 'var(--success)');
               currentAdminPassword.value = '';
               setTimeout(() => adminCredsModal.classList.remove('open'), 1200);
           }
       } catch (err) {
-          adminCredsNote(err.message, '#ff6b6b');
+          adminCredsNote(err.message, 'var(--seal)');
       } finally {
           doUpdateCredsBtn.disabled = false;
           doUpdateCredsBtn.textContent = 'Save Profile';
@@ -2067,7 +2126,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     } catch (err) {
       pdfStatusMsg.textContent = err.message;
-      pdfStatusMsg.style.color = '#ff6b6b';
+      pdfStatusMsg.style.color = 'var(--seal)';
       resetUploadUI();
     }
   });
@@ -2134,18 +2193,18 @@ document.addEventListener('DOMContentLoaded', () => {
             if (statusData.message.includes('successfully') || statusData.progress === 100) {
                 pdfProgressBar.style.width = "100%";
                 pdfStatusPct.textContent = "100%";
-                pdfStatusMsg.style.color = "#5fdd9d";
-                pdfProgressBar.style.background = "#5fdd9d";
+                pdfStatusMsg.style.color = "var(--success)";
+                pdfProgressBar.style.background = "var(--success)";
                 resetUploadUI();
                 // FIX: Instantly refresh the admin catalog without requiring a logout!
                 loadAdminBooks(); 
             } else if (statusData.message.includes('cancelled')) {
-                pdfStatusMsg.style.color = "#ff6b6b";
-                pdfProgressBar.style.background = "#ff6b6b";
+                pdfStatusMsg.style.color = "var(--seal)";
+                pdfProgressBar.style.background = "var(--seal)";
                 resetUploadUI();
                 loadAdminBooks();
             } else {
-                pdfStatusMsg.style.color = "#ff6b6b";
+                pdfStatusMsg.style.color = "var(--seal)";
                 resetUploadUI();
             }
           }
@@ -2309,7 +2368,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function loadPendingEdits() {
       const token = sessionStorage.getItem('adminToken');
       if(!token) return;
-      adminQueueList.innerHTML = '<div style="color:white; padding:1rem; font-size:0.8rem;">Loading queue...</div>';
+      adminQueueList.innerHTML = '<div class="aq-empty">Loading queue…</div>';
       try {
           const res = await fetch(API_BASE_URL + '/admin/edits/pending', {
               headers: { 
@@ -2322,7 +2381,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const edits = await res.json();
           adminQueueList.innerHTML = '';
           if (edits.length === 0) {
-              adminQueueList.innerHTML = '<div style="color: rgba(255,255,255,0.4); padding:1rem; font-size:0.8rem; text-align:center;">No pending edits.</div>';
+              adminQueueList.innerHTML = '<div class="aq-empty">No pending edits.</div>';
               return;
           }
           edits.forEach(edit => {
@@ -2337,16 +2396,14 @@ document.addEventListener('DOMContentLoaded', () => {
               book.className = 'aq-sub';
               book.textContent = String(edit.book_id).replace(/_/g, ' ');
               const when = document.createElement('div');
-              when.className = 'aq-sub';
-              when.style.marginTop = '4px';
-              when.style.color = 'var(--gold)';
+              when.className = 'aq-sub aq-when';
               when.textContent = formattedDate;
               div.append(title, book, when);
               div.onclick = () => selectEdit(edit, div);
               adminQueueList.appendChild(div);
           });
       } catch (err) {
-          adminQueueList.innerHTML = '<div style="color: #ff6b6b; padding:1rem; font-size:0.8rem;">Error loading queue.</div>';
+          adminQueueList.innerHTML = '<div class="aq-empty aq-error">Error loading queue.</div>';
       }
   }
   

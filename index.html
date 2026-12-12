@@ -3,88 +3,74 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>National Archives of Pakistan — Digital Library</title>
+<meta name="theme-color" content="#F6F4EE">
+<title>National Archives of Pakistan — Digital Repository</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Cinzel:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=2.6.0">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Nastaliq+Urdu:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' fill='%23F6F4EE'/%3E%3Crect x='2.5' y='2.5' width='35' height='35' fill='none' stroke='%2318211C' stroke-width='2'/%3E%3Cpath d='M11 28V12l9 16V12M20 28l5-16 5 16M22.4 22h5.2' fill='none' stroke='%2318211C' stroke-width='2.4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css?v=2.7.0">
 </head>
 <body>
 <header class="topbar">
   <div class="tb-brand">
-    <svg class="tb-crest" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <circle cx="17" cy="17" r="16" stroke="rgba(200,168,75,0.38)" stroke-width="0.8"/>
-      <circle cx="17" cy="17" r="11.5" stroke="rgba(200,168,75,0.18)" stroke-width="0.6"/>
-      <circle cx="17" cy="17" r="3" fill="rgba(200,168,75,0.5)"/>
-      <line x1="17" y1="1" x2="17" y2="5.5" stroke="rgba(200,168,75,0.55)" stroke-width="0.9" stroke-linecap="round"/>
-      <line x1="17" y1="28.5" x2="17" y2="33" stroke="rgba(200,168,75,0.55)" stroke-width="0.9" stroke-linecap="round"/>
-      <line x1="1" y1="17" x2="5.5" y2="17" stroke="rgba(200,168,75,0.55)" stroke-width="0.9" stroke-linecap="round"/>
-      <line x1="28.5" y1="17" x2="33" y2="17" stroke="rgba(200,168,75,0.55)" stroke-width="0.9" stroke-linecap="round"/>
-      <line x1="5.5" y1="5.5" x2="8.3" y2="8.3" stroke="rgba(200,168,75,0.22)" stroke-width="0.7" stroke-linecap="round"/>
-      <line x1="25.7" y1="25.7" x2="28.5" y2="28.5" stroke="rgba(200,168,75,0.22)" stroke-width="0.7" stroke-linecap="round"/>
-      <line x1="28.5" y1="5.5" x2="25.7" y2="8.3" stroke="rgba(200,168,75,0.22)" stroke-width="0.7" stroke-linecap="round"/>
-      <line x1="8.3" y1="25.7" x2="5.5" y2="28.5" stroke="rgba(200,168,75,0.22)" stroke-width="0.7" stroke-linecap="round"/>
+    <svg class="tb-crest" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <rect x="0.5" y="0.5" width="39" height="39" stroke="currentColor"/>
+      <rect x="3.5" y="3.5" width="33" height="33" stroke="currentColor" stroke-width="0.6"/>
+      <path d="M11 27.5V12.5L20 27.5V12.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/>
+      <path d="M20 27.5L25 12.5L30 27.5M22.4 21.8H27.6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="miter"/>
+      <path d="M8 31.5H32" stroke="#9A7B3F" stroke-width="0.8"/>
     </svg>
     <div class="tb-names">
-      <div class="tb-name-main">National Archives</div>
-      <div class="tb-name-sub">Digital Repository · Pakistan</div>
+      <div class="tb-name-main">National Archives of Pakistan</div>
+      <div class="tb-name-sub">Digital Repository</div>
     </div>
+    <div class="tb-urdu" lang="ur" dir="rtl">نیشنل آرکائیوز آف پاکستان</div>
   </div>
-  <div class="tb-vline"></div>
-  <nav class="tb-nav">
-    <div class="tb-navbtn active">Archive Search</div>
-    <div class="tb-navbtn" id="openDownloadsBtn" role="button" tabindex="0">Download Books</div>
-    <div class="tb-navbtn" id="openAdminBtn">Admin Portal</div>
-    <div class="tb-navbtn gold-btn" id="openAboutBtn">About</div>
+  <nav class="tb-nav" aria-label="Main">
+    <button type="button" class="tb-navbtn active" aria-current="page">Archive Search</button>
+    <button type="button" class="tb-navbtn" id="openDownloadsBtn">Download Books</button>
+    <button type="button" class="tb-navbtn" id="openAdminBtn">Admin Portal</button>
+    <button type="button" class="tb-navbtn" id="openAboutBtn">About</button>
     <button type="button" class="tb-account" id="openAccountBtn" aria-haspopup="dialog">
       <span class="tb-account-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.4"/><path d="M3.5 17c.9-3.2 3.4-5 6.5-5s5.6 1.8 6.5 5"/></svg></span>
       <span class="tb-account-label" id="accountBtnLabel">Log In</span>
     </button>
   </nav>
-  <div class="tb-right">
-    <div class="tb-live">
-      <div class="tb-live-dot"></div>
-      <div class="tb-live-txt">Live Database</div>
-    </div>
-    <div class="tb-badge">Beta</div>
-  </div>
 </header>
-<div class="app">
-  <div class="panel-left">
+
+<main class="app">
+  <!-- LIGHTBOX: the scanned page -->
+  <section class="panel-left" aria-label="Scanned page">
     <div class="pl-header">
       <div class="pl-tag">
-        <div class="pl-tag-line"></div>
-        <div class="pl-tag-text">Source Document</div>
+        <span class="pl-tag-text">Facsimile</span>
+        <span class="pl-tag-sep" aria-hidden="true"></span>
+        <span class="pl-tag-note">Scanned original</span>
       </div>
       <div class="pl-page-lbl" id="plStatus"></div>
     </div>
     <div class="pl-viewer">
       <div class="pl-idle" id="plIdle">
-        <div class="idle-seal">
-          <div class="sr sr1"></div>
-          <div class="sr sr2"></div>
-          <div class="sr sr3"></div>
-          <div class="sr sr4"></div>
-          <div class="st st-n"></div>
-          <div class="st st-s"></div>
-          <div class="st st-e"></div>
-          <div class="st st-w"></div>
-          <div class="sc"></div>
+        <div class="idle-plate" aria-hidden="true">
+          <span class="crop c-tl"></span><span class="crop c-tr"></span><span class="crop c-bl"></span><span class="crop c-br"></span>
+          <span class="idle-plate-rule r1"></span><span class="idle-plate-rule r2"></span><span class="idle-plate-rule r3"></span>
+          <span class="idle-plate-rule r4"></span><span class="idle-plate-rule r5"></span>
+          <span class="idle-plate-no">Plate · awaiting</span>
         </div>
         <div class="idle-words">
-          <div class="idle-qmark">"</div>
-          <div class="idle-quote">The preservation of history is the preservation of identity.</div>
-          <div class="idle-attr">— National Archives of Pakistan</div>
+          <div class="idle-quote">The table is clear.</div>
+          <div class="idle-attr">Your first result will be laid here, as the scanned page.</div>
         </div>
       </div>
       <div id="leftImageContainer">
         <img id="leftImage" src="" alt="Source page">
         <div class="lv-overlay">
           <div class="lv-cta">
-            <svg class="lv-cta-icon" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-              <rect x="1" y="1" width="11" height="11" rx="1.5"/>
-              <path d="M4.5 6.5h4M6.5 4.5v4"/>
+            <span class="lv-cta-txt">Open in the reader</span>
+            <svg class="lv-cta-icon" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="square">
+              <path d="M2 11L11 2M5 2h6v6"/>
             </svg>
-            <span class="lv-cta-txt">Open Full Reader</span>
           </div>
         </div>
         <div class="lbk tl"></div><div class="lbk tr"></div>
@@ -93,43 +79,48 @@
       </div>
     </div>
     <div class="pl-footer">
-      <div class="pf-orn"><span class="od"></span><span class="ol"></span><span class="od"></span></div>
-      <div class="pf-txt">Scanned archival manuscript · Read-only facsimile</div>
+      <div class="pf-txt">Read-only facsimile</div>
+      <div class="pf-hint">Select the page to read it with its digital text</div>
     </div>
-  </div>
-  <div class="panel-right">
+  </section>
+
+  <!-- DESK: search and the catalogue record -->
+  <section class="panel-right" aria-label="Search the archive">
     <div class="pr-header">
       <div class="pr-deco">
-        <div class="pr-deco-line"></div>
-        <div class="pr-deco-gem"></div>
-        <div class="pr-deco-text">Archive Full-Text Search</div>
-        <div class="pr-deco-gem"></div>
-        <div class="pr-deco-line r"></div>
-      </div>
-      
-      <!-- NEW: Book & Page Filters -->
-      <div class="search-filters" style="display: flex; gap: 0.5rem; margin-bottom: 0.75rem;">
-        <select id="searchBookSelect" style="flex: 3; background: #fff; border: 1.5px solid var(--parch-3); border-radius: var(--r4); padding: 0.6rem 0.8rem; font-family: 'Inter', sans-serif; font-size: 0.85rem; color: var(--ink); outline: none; cursor: pointer; transition: border-color 0.25s;">
-          <option value="all">All Books</option>
-        </select>
-        <input type="number" id="searchPageInput" placeholder="Page #" style="flex: 1; background: #fff; border: 1.5px solid var(--parch-3); border-radius: var(--r4); padding: 0.6rem 0.8rem; font-family: 'Inter', sans-serif; font-size: 0.85rem; color: var(--ink); outline: none; transition: border-color 0.25s;" min="1">
+        <h1 class="pr-deco-text">Full-text search</h1>
+        <p class="pr-deco-sub">Every word of every scanned volume, read by OCR</p>
       </div>
 
+      <div class="search-filters">
+        <label class="sf-field sf-book">
+          <span class="sf-label">Collection</span>
+          <select id="searchBookSelect">
+            <option value="all">All Books</option>
+          </select>
+        </label>
+        <label class="sf-field sf-page">
+          <span class="sf-label">Page</span>
+          <input type="number" id="searchPageInput" placeholder="Page #" min="1" inputmode="numeric">
+        </label>
+      </div>
+
+      <div class="sf-label sf-label-kw" id="kwLabel">Keyword or phrase</div>
       <div class="search-wrap">
         <div class="si-shell">
-          <div class="si-ico">
+          <div class="si-ico" aria-hidden="true">
             <svg viewBox="0 0 15 15" fill="none" stroke="currentColor">
-              <circle cx="6.5" cy="6.5" r="5.2"/><path d="M10.5 10.5L14 14" stroke-linecap="round"/>
+              <circle cx="6.5" cy="6.5" r="5"/><path d="M10.2 10.2L14 14" stroke-linecap="square"/>
             </svg>
           </div>
-          <input type="text" id="searchInput" placeholder="e.g. colonial administration, 1857 uprising, Lahore…" dir="auto">
+          <input type="text" id="searchInput" placeholder="e.g. Lahore Resolution, 1947, Karachi" dir="auto" aria-labelledby="kwLabel" autocomplete="off">
         </div>
         <button id="searchBtn">
           <span class="sbtn-inner">
-            <svg class="sbtn-arrow" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M1.5 5.5h8M5.5 1.5l4 4-4 4"/>
-            </svg>
             Search
+            <svg class="sbtn-arrow" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-linecap="square">
+              <path d="M1 5.5h8.5M6 2l3.5 3.5L6 9"/>
+            </svg>
           </span>
         </button>
       </div>
@@ -138,37 +129,50 @@
         <button type="button" class="guest-note-btn" id="guestNoteLogin">Log in for unlimited searching</button>
       </div>
       <div class="status-row">
-        <div id="loadingMsg"><div class="spn"></div>Searching archives…</div>
-        <div id="emptyState">Enter a keyword to search across the full collection.</div>
+        <div id="loadingMsg"><div class="spn"></div>Searching the archive…</div>
+        <div id="emptyState">Enter a keyword, a page number, or both.</div>
         <div id="resultCounter"></div>
         <div class="nav-row">
-          <button id="prevBtn">← Prev</button>
-          <button id="nextBtn">Next →</button>
+          <button id="prevBtn" aria-label="Previous result">← Previous</button>
+          <button id="nextBtn" aria-label="Next result">Next →</button>
         </div>
       </div>
     </div>
     <div class="result-area">
       <div id="documentMetadata">
-        <div class="meta-ey">Source Document</div>
+        <div class="meta-ey"><span>Index entry</span><span class="meta-ref" id="metaRef"></span></div>
         <div id="metaBookTitle">—</div>
         <div id="metaPageNum">PAGE —</div>
+        <ol class="meta-lines" id="metaLines" aria-label="Matching lines on this page" hidden></ol>
+        <div class="meta-actions">
+          <button type="button" class="meta-open" id="metaOpenBtn">Open in the reader <span aria-hidden="true">→</span></button>
+          <span class="meta-hint">Scan and digital text side by side</span>
+        </div>
+        <section class="meta-index" id="metaIndex" aria-labelledby="metaIndexTitle" hidden>
+          <div class="meta-index-head"><span id="metaIndexTitle">Pages found</span><span id="metaIndexCount"></span></div>
+          <ol class="meta-index-list" id="metaIndexList"></ol>
+        </section>
       </div>
       <div id="imageContainer" style="display:none;">
         <img id="resultImage" src="" alt="Search result page">
       </div>
       <div class="r-idle" id="rIdle">
-        <div class="ri-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
-            <path d="M4 19V6a2 2 0 012-2h12a2 2 0 012 2v13" stroke-linecap="round"/>
-            <path d="M4 19h16M9 9h6M9 13h4" stroke-linecap="round"/>
-          </svg>
-        </div>
-        <div class="ri-title">Begin your search</div>
-        <div class="ri-sub">Explore centuries of history, language, and culture preserved in the national collection.</div>
+        <div class="ri-title">Search the national record.</div>
+        <div class="ri-sub">Historic books held by the National Archives of Pakistan, scanned and made searchable word by word. Find a name, a place or a date, then read the page where it appears.</div>
+        <ol class="ri-steps">
+          <li><span class="ri-n">01</span><span>Search the full text of every volume, or open a book at a page number.</span></li>
+          <li><span class="ri-n">02</span><span>Read the original scan beside a clean digital text.</span></li>
+          <li><span class="ri-n">03</span><span>Suggest a correction where the machine reading is wrong.</span></li>
+        </ol>
       </div>
     </div>
-  </div>
-</div>
+    <footer class="colophon">
+      <span>National Archives of Pakistan · Digital Repository</span>
+      <span class="colophon-beta">Beta</span>
+    </footer>
+  </section>
+</main>
+
 <div id="accountModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="acTitle">
   <div class="about-card acc-card">
     <div class="about-inner acc-inner">
@@ -177,7 +181,7 @@
           <div class="about-eyebrow" id="acEyebrow">Reader Account</div>
           <div class="about-title" id="acTitle">Log In</div>
         </div>
-        <button class="about-close" id="closeAccountBtn" aria-label="Close"> ✕ </button>
+        <button class="about-close" id="closeAccountBtn" aria-label="Close">✕</button>
       </div>
 
       <!-- reset status banner: shown on the login view while a reset request is open in this browser -->
@@ -282,6 +286,7 @@
     </div>
   </div>
 </div>
+
 <div id="libraryModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="libTitle">
   <div class="about-card lib-card">
     <div class="lib-head">
@@ -292,7 +297,7 @@
         <div class="lib-email" id="libEmail"></div>
       </div>
       <button type="button" class="lib-settings" id="libSettingsBtn">Profile &amp; Settings</button>
-      <button class="about-close" id="closeLibraryBtn" aria-label="Close"> ✕ </button>
+      <button class="about-close" id="closeLibraryBtn" aria-label="Close">✕</button>
     </div>
     <div class="lib-tabs" role="tablist" aria-label="Library sections">
       <button type="button" role="tab" class="lib-tab active" data-tab="continue">Continue Reading <span class="lib-n" id="libNcontinue"></span></button>
@@ -303,6 +308,7 @@
     <div class="lib-body" id="libBody" role="tabpanel"><div class="lib-empty">Loading your library…</div></div>
   </div>
 </div>
+
 <div id="downloadsModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
   <div class="about-card dl-card">
     <div class="about-inner dl-inner">
@@ -311,7 +317,7 @@
           <div class="about-eyebrow">Digital Text Library</div>
           <div class="about-title" id="dlTitle">Download Books</div>
         </div>
-        <button class="about-close" id="closeDownloadsBtn" aria-label="Close"> ✕ </button>
+        <button class="about-close" id="closeDownloadsBtn" aria-label="Close">✕</button>
       </div>
       <p class="dl-intro">Each book downloads as a PDF of its <strong>digital text</strong>. The text was read from the scanned pages by computer, so it may contain some errors. Choose up to <span id="dlMax">5</span> books at a time. <span id="dlLoginNote">Downloading needs a free reader account.</span></p>
       <div class="dl-search-wrap">
@@ -328,53 +334,52 @@
     </div>
   </div>
 </div>
-<div id="aboutModal" class="about-modal">
-  <div class="about-card">
+
+<div id="aboutModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+  <div class="about-card about-card-wide">
     <div class="about-inner">
       <div class="about-header">
         <div class="about-titles">
           <div class="about-eyebrow">About this Project</div>
-          <div class="about-title">Digital Heritage,<br>Reimagined</div>
+          <div class="about-title" id="aboutTitle">Digital heritage, <em>made searchable</em></div>
         </div>
-        <button class="about-close" id="closeAboutBtn"> ✕ </button>
-      </div>
-      <div class="about-divider">
-        <div class="about-div-line"></div><div class="about-div-gem"></div><div class="about-div-gem" style="opacity:0.3;margin:0 4px"></div><div class="about-div-gem"></div><div class="about-div-line r"></div>
+        <button class="about-close" id="closeAboutBtn" aria-label="Close">✕</button>
       </div>
       <div class="about-body">
-        This project was built to <em>empower researchers, scholars, and history enthusiasts</em> exploring the vast collections of the <strong>National Archives of Pakistan</strong>.
+        <p>This project was built to <em>empower researchers, scholars, and history enthusiasts</em> exploring the vast collections of the <strong>National Archives of Pakistan</strong>.
         Traditionally, finding a specific reference in these archives meant spending <em>countless hours manually reading through fragile physical books</em>.
-        We created this digital library to solve that problem — by making these historical texts <em>fully searchable</em>.<br><br>
-        Users can simply <strong>type a word or phrase</strong>, instantly discover which books contain it, and seamlessly read the exact scanned pages where the information is located.
-        Our goal is to <em>bridge the gap between historical preservation and modern technology</em>, making Pakistan's rich history easily accessible to anyone who seeks it.
+        We created this digital library to solve that problem — by making these historical texts <em>fully searchable</em>.</p>
+        <p>Users can simply <strong>type a word or phrase</strong>, instantly discover which books contain it, and seamlessly read the exact scanned pages where the information is located.
+        Our goal is to <em>bridge the gap between historical preservation and modern technology</em>, making Pakistan's rich history easily accessible to anyone who seeks it.</p>
       </div>
-      <div class="about-credit">
+      <dl class="about-credit">
         <div class="about-credit-full">
-            <div class="about-credit-seal">N</div>
+            <div class="about-credit-seal">01</div>
             <div class="about-credit-info">
-                <div class="about-credit-role">Research & Development</div>
-                <div class="about-credit-name">TUKL NUST DLL Lab</div>
+                <dt class="about-credit-role">Research &amp; Development</dt>
+                <dd class="about-credit-name">TUKL NUST DLL Lab</dd>
             </div>
         </div>
         <div class="about-credit-half">
-            <div class="about-credit-seal">A</div>
+            <div class="about-credit-seal">02</div>
             <div class="about-credit-info">
-                <div class="about-credit-role">Supervisor</div>
-                <div class="about-credit-name">Dr. Adnan-ul-Hassan</div>
+                <dt class="about-credit-role">Supervisor</dt>
+                <dd class="about-credit-name">Dr. Adnan-ul-Hassan</dd>
             </div>
         </div>
         <div class="about-credit-half">
-            <div class="about-credit-seal">U</div>
+            <div class="about-credit-seal">03</div>
             <div class="about-credit-info">
-                <div class="about-credit-role">Developer</div>
-                <div class="about-credit-name">Umar Hayat Ali</div>
+                <dt class="about-credit-role">Developer</dt>
+                <dd class="about-credit-name">Umar Hayat Ali</dd>
             </div>
         </div>
-      </div>
+      </dl>
     </div>
   </div>
 </div>
-<div id="readerModal" class="reader-modal">
+
+<div id="readerModal" class="reader-modal" role="dialog" aria-modal="true" aria-labelledby="modalDocTitle">
   <div class="rm-topbar">
     <div class="rm-info">
       <div class="rm-title" id="modalDocTitle">Document Reader</div>
@@ -389,15 +394,15 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 3h9v14l-4.5-3.4L5.5 17z"/></svg>
         <span class="rm-act-label">Bookmark Page</span>
       </button>
-      <button class="rm-close" id="closeModalBtn" aria-label="Close reader"> ✕ </button>
+      <button class="rm-close" id="closeModalBtn" aria-label="Close reader">✕</button>
     </div>
   </div>
-  
+
   <div class="rm-body">
-    <button class="rm-nav" id="prevBookPage">
-      <svg viewBox="0 0 17 17"><path d="M10.5 4L6 8.5l4.5 4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <button class="rm-nav" id="prevBookPage" aria-label="Previous page">
+      <svg viewBox="0 0 17 17"><path d="M10.5 4L6 8.5l4.5 4.5" stroke-linecap="square"/></svg>
     </button>
-    
+
     <div class="rm-view-switch" role="tablist" aria-label="Show the scanned page or its text">
       <button type="button" role="tab" data-view="page">Page</button>
       <button type="button" role="tab" data-view="text">Text</button>
@@ -408,126 +413,125 @@
         <img id="modalImage" src="" alt="Full document view">
         <div id="modalHighlightOverlay" style="position: absolute; inset: 0; pointer-events: none;"></div>
       </div>
-      
+
       <div class="rm-right-pane">
         <div class="rm-right-toolbar">
-          <button id="btnReadMode" class="active" style="pointer-events: none;">Read Mode</button>
+          <button id="btnReadMode" class="active" style="pointer-events: none;">Digital Text</button>
           <button id="btnCopyText">Copy Text</button>
-          <span id="copyMsg" style="display:none; font-size: 0.7rem; color: var(--emerald); margin-left: 8px;">Copied!</span>
-          
+          <span id="copyMsg" style="display:none;">Copied!</span>
+
           <button id="btnSuggestEdit">Suggest Edit</button>
           <button id="btnCancelEdit" style="display:none;">Cancel</button>
           <button id="btnSubmitEdit" style="display:none;">Submit Edit</button>
         </div>
-        
+
         <div class="rm-right-content" id="rmRightContent">
-          <div id="rmLoading" style="display:none; font-style: italic; color: var(--ink-4);">Loading digital page...</div>
-          <div id="rmError" style="display:none; color: var(--crimson);"></div>
-          
+          <div id="rmLoading" style="display:none;">Loading digital page…</div>
+          <div id="rmError" style="display:none;"></div>
+
           <div id="rmReadContainer"></div>
           <div id="rmEditContainer" class="rm-edit-container"></div>
         </div>
       </div>
     </div>
-    <button class="rm-nav" id="nextBookPage">
-      <svg viewBox="0 0 17 17"><path d="M6.5 4L11 8.5 6.5 13" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <button class="rm-nav" id="nextBookPage" aria-label="Next page">
+      <svg viewBox="0 0 17 17"><path d="M6.5 4L11 8.5 6.5 13" stroke-linecap="square"/></svg>
     </button>
   </div>
-  
+
   <div class="rm-hint">
-    <kbd>←</kbd><kbd>→</kbd> Turn pages &nbsp;·&nbsp; <kbd>Esc</kbd> Close
+    <kbd>←</kbd><kbd>→</kbd> Turn pages <span class="rm-hint-sep">·</span> <kbd>Esc</kbd> Close
   </div>
 </div>
-<div id="adminCredsModal" class="about-modal" style="z-index: 1000;">
-  <div class="about-card" style="max-width:400px">
+
+<div id="adminCredsModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="adminCredsTitle">
+  <div class="about-card about-card-narrow">
     <div class="about-inner">
-      <div class="about-header" style="margin-bottom:1.5rem">
+      <div class="about-header">
         <div class="about-titles">
-          <div class="about-title">Admin Profile</div>
+          <div class="about-eyebrow">Admin Portal</div>
+          <div class="about-title" id="adminCredsTitle">Admin Profile</div>
         </div>
-        <button class="about-close" id="closeAdminCredsBtn" aria-label="Close credentials modal"> ✕ </button>
+        <button class="about-close" id="closeAdminCredsBtn" aria-label="Close credentials modal">✕</button>
       </div>
-      <div class="about-divider">
-        <div class="about-div-line"></div><div class="about-div-gem"></div><div class="about-div-line r"></div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:1rem;margin-bottom:1.5rem">
+      <div class="ap-fields">
         <label class="ap-label">Name<input type="text" id="adminDisplayName" class="admin-input" placeholder="Your name (optional)" autocomplete="name"></label>
         <label class="ap-label">Email<input type="email" id="adminEmail" class="admin-input" placeholder="Shown to users who forget their password" autocomplete="email"></label>
         <label class="ap-label">Username<input type="text" id="newAdminUsername" class="admin-input" placeholder="Admin login username" autocomplete="username"></label>
         <label class="ap-label">New password<input type="password" id="newAdminPassword" class="admin-input" placeholder="Leave empty to keep the current one" autocomplete="new-password"></label>
         <label class="ap-label">Current password <span class="ap-req">(required to save)</span><input type="password" id="currentAdminPassword" class="admin-input" placeholder="Current Password" autocomplete="current-password"></label>
-        <div id="adminCredsMessage" style="font-size:0.8rem;display:none;"></div>
+        <div id="adminCredsMessage" class="ap-msg" style="display:none;"></div>
       </div>
       <button id="doUpdateCredsBtn" class="admin-btn">Save Profile</button>
     </div>
   </div>
 </div>
-<div id="adminLoginModal" class="about-modal">
-  <div class="about-card" style="max-width:400px">
+
+<div id="adminLoginModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
+  <div class="about-card about-card-narrow">
     <div class="about-inner">
-      <div class="about-header" style="margin-bottom:1.5rem">
+      <div class="about-header">
         <div class="about-titles">
-          <div class="about-title">Admin Access</div>
+          <div class="about-eyebrow">Staff only</div>
+          <div class="about-title" id="adminLoginTitle">Admin Access</div>
         </div>
-        <button class="about-close" id="closeAdminLoginBtn" aria-label="Close login modal"> ✕ </button>
+        <button class="about-close" id="closeAdminLoginBtn" aria-label="Close login modal">✕</button>
       </div>
-      <div class="about-divider">
-        <div class="about-div-line"></div><div class="about-div-gem"></div><div class="about-div-line r"></div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:1rem;margin-bottom:1.5rem">
-        <input type="text" id="adminUsername" class="admin-input" placeholder="Username">
-        <input type="password" id="adminPassword" class="admin-input" placeholder="Password" autocomplete="current-password">
-        <div id="adminLoginError" style="color:#ff6b6b;font-size:0.8rem;display:none;"></div>
+      <div class="ap-fields">
+        <label class="ap-label">Username<input type="text" id="adminUsername" class="admin-input" placeholder="Username" autocomplete="username"></label>
+        <label class="ap-label">Password<input type="password" id="adminPassword" class="admin-input" placeholder="Password" autocomplete="current-password"></label>
+        <div id="adminLoginError" class="ap-msg ap-err" style="display:none;"></div>
       </div>
       <button id="doLoginBtn" class="admin-btn">Login</button>
     </div>
   </div>
 </div>
-<div id="adminPanel" class="about-modal" style="z-index:900;">
-  <div class="about-card admin-card" style="max-width:1320px; width: 96vw; height: 92vh; padding:0; display: flex; flex-direction: column;">
-    <button class="about-close" id="closeAdminPanelBtn" style="position:absolute;top:1rem;right:1rem; z-index:100;"> ✕ </button>
+
+<div id="adminPanel" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="adminPanelTitle">
+  <div class="about-card admin-card">
+    <button class="about-close" id="closeAdminPanelBtn" aria-label="Close admin portal">✕</button>
 
     <!-- ADMIN HEADER & TABS -->
-    <div class="admin-head" style="padding: 1.5rem 2rem 0 2rem; border-bottom: 1px solid rgba(200,168,75,0.15);">
-        <div class="admin-head-row" style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 1.5rem;">
-            <div>
-                <h2 style="color:var(--gold-2); font-family:'Cinzel',serif; margin-bottom: 0.2rem;">Admin Portal</h2>
-                <p style="color:rgba(255,255,255,0.5); font-size: 0.8rem;">Manage your digital repository and review community contributions.</p>
+    <div class="admin-head">
+        <div class="admin-head-row">
+            <div class="admin-head-titles">
+                <div class="about-eyebrow">Digital Repository · Staff</div>
+                <h2 id="adminPanelTitle">Admin Portal</h2>
+                <p>Manage the repository and review corrections suggested by readers.</p>
             </div>
             <div class="admin-head-actions">
-                <button id="btnChangeCreds" style="padding:0.4rem 0.8rem; background:transparent; border:1px solid rgba(200,168,75,0.4); color:var(--gold-2); border-radius:4px; cursor:pointer; font-size: 0.7rem; margin-right: 0.5rem;">Admin Profile</button>
-                <button id="tempSignOutBtn" style="padding:0.4rem 0.8rem; background:transparent; border:1px solid rgba(200,168,75,0.4); color:var(--gold-2); border-radius:4px; cursor:pointer; font-size: 0.7rem;">Sign Out</button>
+                <button id="btnChangeCreds" class="admin-ghost">Admin Profile</button>
+                <button id="tempSignOutBtn" class="admin-ghost">Sign Out</button>
             </div>
         </div>
-        
-        <!-- NEW ADMIN TABS -->
-        <div class="admin-tabs" style="display: flex; gap: 1rem;">
+
+        <div class="admin-tabs" role="tablist">
             <button class="admin-main-nav active" id="navReviewEdits">Review Suggested Edits</button>
             <button class="admin-main-nav" id="navManageCatalog">Manage Catalog (Upload / Delete)</button>
             <button class="admin-main-nav" id="navUsers">Users &amp; Password Resets <span class="nav-badge" id="resetBadge" hidden></span></button>
         </div>
     </div>
-    
+
     <!-- SECTION 1: MANAGE CATALOG (Hidden by default) -->
-    <div id="adminManageSection" style="display: none; flex-direction: column; overflow-y: auto; flex: 1; padding: 1rem 0;">
-        
-        <!-- EXCELLENT PDF UPLOAD SECTION -->
-        <div class="admin-upload-card" style="margin-top: 0;">
+    <div id="adminManageSection" class="am-section" style="display: none;">
+
+        <div class="admin-upload-card">
+            <div class="au-title">Add a book</div>
             <div class="up-controls">
                 <div class="up-input-group">
-                    <label class="up-label">Book Title / ID</label>
-                    <input type="text" id="pdfBookId" class="admin-input" placeholder="e.g. Jinnahs_Letters_1947" style="padding: 0.7rem;">
+                    <label class="up-label" for="pdfBookId">Book Title / ID</label>
+                    <input type="text" id="pdfBookId" class="admin-input" placeholder="e.g. Jinnahs_Letters_1947">
                 </div>
                 <div class="up-input-group up-file-wrap">
-                    <label class="up-label">Select Document</label>
+                    <label class="up-label" for="pdfFileInput">Select Document (PDF)</label>
                     <input type="file" id="pdfFileInput" accept=".pdf" class="admin-input">
                 </div>
                 <div class="up-actions">
-                    <button id="btnUploadPdf" class="admin-btn" style="padding: 0.7rem 1.5rem; width: auto; white-space: nowrap;">Upload & Index</button>
-                    <button id="btnCancelPdf" class="admin-btn btn-cancel" style="padding: 0.7rem 1.5rem; width: auto; display: none;">Cancel</button>
+                    <button id="btnUploadPdf" class="admin-btn">Upload &amp; Index</button>
+                    <button id="btnCancelPdf" class="admin-btn btn-cancel" style="display: none;">Cancel</button>
                 </div>
             </div>
-            
+
             <!-- Live Progress Tracker -->
             <div class="up-tracker" id="pdfTracker">
                 <div class="up-status-text">
@@ -541,18 +545,19 @@
         </div>
 
         <!-- MANAGE CATALOG: DELETE BOOKS -->
-        <div class="admin-upload-card" style="margin-top: 0; padding: 1rem 2rem;">
-            <div class="up-controls" style="align-items: flex-start;">
-                <div class="up-input-group" style="flex: 2;">
-                    <label class="up-label">Archive Catalog (select books, then choose an action)</label>
-                    <select id="adminBookList" class="admin-input" multiple style="height: 100px; padding: 0.5rem; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem;">
+        <div class="admin-upload-card">
+            <div class="au-title">Catalogue</div>
+            <div class="up-controls up-catalog">
+                <div class="up-input-group up-list-group">
+                    <label class="up-label" for="adminBookList">Archive Catalog (select books, then choose an action)</label>
+                    <select id="adminBookList" class="admin-input" multiple>
                         <option disabled>Loading catalog...</option>
                     </select>
-                    <div style="font-size: 0.65rem; color: rgba(255,255,255,0.4); margin-top: 4px;">Hold Ctrl (or Cmd) to select multiple books.</div>
+                    <div class="up-help">Hold Ctrl (or Cmd) to select multiple books.</div>
                 </div>
-                <div class="up-actions" style="flex: 1; justify-content: flex-end; height: 100px; padding-bottom: 20px; gap: 0.5rem; display: flex; flex-direction: column;">
-                    <button id="btnDownloadPdf" class="admin-btn" style="padding: 0.7rem 1.5rem; width: 100%; background: var(--gold-2); color: var(--ink-1);">Download Selected</button>
-                    <button id="btnPromptDelete" class="admin-btn btn-cancel" style="padding: 0.7rem 1.5rem; width: 100%;">Delete Selected</button>
+                <div class="up-actions up-actions-col">
+                    <button id="btnDownloadPdf" class="admin-btn admin-btn-quiet">Download Selected</button>
+                    <button id="btnPromptDelete" class="admin-btn btn-cancel">Delete Selected</button>
                 </div>
             </div>
             <div class="dl-perm-row">
@@ -604,14 +609,14 @@
     </div>
 
     <!-- SECTION 2: REVIEW SUGGESTED EDITS (Visible by default) -->
-    <div id="adminReviewSection" class="admin-dashboard" style="padding: 1.25rem 1.5rem; flex: 1; overflow: hidden; display: flex;">
+    <div id="adminReviewSection" class="admin-dashboard" style="display: flex;">
         <div class="admin-sidebar">
             <div class="admin-sidebar-header">Pending Edits Queue</div>
             <div class="admin-queue" id="adminQueueList">
                 <!-- Populated via JS -->
             </div>
         </div>
-        
+
         <div class="admin-main">
             <div class="admin-main-toolbar" id="adminToolbar" style="opacity: 0.5; pointer-events: none;">
                 <button class="admin-tab active" id="tabViewCompare">Compare Text</button>
@@ -623,10 +628,10 @@
                     <button class="admin-approve" id="btnApproveEdit">Approve</button>
                 </div>
             </div>
-            
+
             <div class="admin-content-area" id="adminContentArea">
-                <div style="color: var(--ink-5); font-style: italic; margin-top: 2rem;" id="adminPlaceholderText">Select an edit from the queue to review.</div>
-                
+                <div class="admin-placeholder" id="adminPlaceholderText">Select an edit from the queue to review.</div>
+
                 <img id="adminViewImage" src="" alt="Physical Page">
                 <div id="adminViewPreview" class="rm-edit-container"></div>
                 <div id="adminCompare" class="admin-compare">
@@ -648,31 +653,39 @@
   </div>
 </div>
 
-    <!-- PASSWORD CONFIRMATION MODAL -->
-    <div id="deleteConfirmModal" class="about-modal" style="z-index: 1100;">
-      <div class="about-card" style="max-width:350px">
-        <div class="about-inner" style="padding: 1.5rem;">
-          <div class="about-title" style="font-size: 1.2rem; margin-bottom: 0.5rem; color: #ff8a8a;">Confirm Deletion</div>
-          <p style="font-size: 0.8rem; color: rgba(255,255,255,0.6); margin-bottom: 1rem;">Enter your admin password to permanently delete the selected book(s) and all associated images.</p>
-          <input type="password" id="deleteAdminPassword" class="admin-input" placeholder="Admin Password" style="margin-bottom: 1rem;">
-          <div id="deleteConfirmError" style="color:#ff6b6b;font-size:0.75rem;margin-bottom:1rem;display:none;"></div>
-          <div style="display:flex;gap:0.5rem;">
-            <button id="btnCancelDeleteModal" class="admin-btn" style="background: rgba(255,255,255,0.1); color: white;">Cancel</button>
-            <button id="btnConfirmDelete" class="admin-btn btn-cancel">Permanently Delete</button>
-          </div>
+<!-- PASSWORD CONFIRMATION MODAL -->
+<div id="deleteConfirmModal" class="about-modal" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle">
+  <div class="about-card about-card-narrow">
+    <div class="about-inner">
+      <div class="about-header">
+        <div class="about-titles">
+          <div class="about-eyebrow about-eyebrow-seal">Cannot be undone</div>
+          <div class="about-title" id="deleteConfirmTitle">Confirm Deletion</div>
         </div>
+      </div>
+      <p class="ap-text">Enter your admin password to permanently delete the selected book(s) and all associated images.</p>
+      <div class="ap-fields">
+        <input type="password" id="deleteAdminPassword" class="admin-input" placeholder="Admin Password" aria-label="Admin password">
+        <div id="deleteConfirmError" class="ap-msg ap-err" style="display:none;"></div>
+      </div>
+      <div class="ap-btn-row">
+        <button id="btnCancelDeleteModal" class="admin-btn admin-btn-quiet">Cancel</button>
+        <button id="btnConfirmDelete" class="admin-btn btn-cancel">Permanently Delete</button>
       </div>
     </div>
   </div>
 </div>
-<script src="app.js?v=2.6.0"></script>
-<!-- CUSTOM ALERT MODAL (BULLETPROOF) -->
-    <div id="customAlertModal" style="display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 999999; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
-        <div style="background: var(--dark-1, #111); border: 1px solid var(--gold-3, #d4af37); border-radius: 8px; max-width: 400px; width: 90%; padding: 2rem; display: flex; flex-direction: column; align-items: center; box-shadow: 0 10px 50px rgba(0,0,0,1);">
-            <h3 style="color: var(--gold, #d4af37); font-family: 'Cinzel', serif; margin-top: 0; margin-bottom: 1rem; font-size: 1.5rem; letter-spacing: 1px;">Notice</h3>
-            <p id="customAlertMessage" style="color: #e0e0e0; margin-bottom: 2rem; text-align: center; line-height: 1.5; font-family: 'Inter', sans-serif;"></p>
-            <button id="customAlertOkBtn" class="admin-btn" style="padding: 0.6rem 2rem; font-weight: 600; cursor: pointer;">OK</button>
-        </div>
-    </div>
+
+<!-- CUSTOM ALERT MODAL: app.js shows and hides it through its inline display -->
+<div id="customAlertModal" class="ca-overlay" style="display: none;" role="alertdialog" aria-modal="true" aria-labelledby="customAlertTitle" aria-describedby="customAlertMessage">
+  <div class="ca-card">
+    <div class="about-eyebrow">National Archives of Pakistan</div>
+    <h3 class="ca-title" id="customAlertTitle">Notice</h3>
+    <p id="customAlertMessage" class="ca-message"></p>
+    <button id="customAlertOkBtn" class="admin-btn">OK</button>
+  </div>
+</div>
+
+<script src="app.js?v=2.7.0"></script>
 </body>
 </html>
