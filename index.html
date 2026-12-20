@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&family=Noto+Nastaliq+Urdu:wght@400;500&display=swap" rel="stylesheet">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' fill='%23F6F4EE'/%3E%3Crect x='2.5' y='2.5' width='35' height='35' fill='none' stroke='%2318211C' stroke-width='2'/%3E%3Cpath d='M11 28V12l9 16V12M20 28l5-16 5 16M22.4 22h5.2' fill='none' stroke='%2318211C' stroke-width='2.4'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="styles.css?v=2.7.0">
+<link rel="stylesheet" href="styles.css?v=2.7.1">
 </head>
 <body>
 <header class="topbar">
@@ -158,12 +158,10 @@
       </div>
       <div class="r-idle" id="rIdle">
         <div class="ri-title">Search the national record.</div>
-        <div class="ri-sub">Historic books held by the National Archives of Pakistan, scanned and made searchable word by word. Find a name, a place or a date, then read the page where it appears.</div>
-        <ol class="ri-steps">
-          <li><span class="ri-n">01</span><span>Search the full text of every volume, or open a book at a page number.</span></li>
-          <li><span class="ri-n">02</span><span>Read the original scan beside a clean digital text.</span></li>
-          <li><span class="ri-n">03</span><span>Suggest a correction where the machine reading is wrong.</span></li>
-        </ol>
+        <section class="ri-collection" id="riCollection" aria-labelledby="riCollectionTitle" hidden>
+          <div class="ri-col-head"><span id="riCollectionTitle">In the collection</span><span id="riCollectionCount"></span></div>
+          <ol class="ri-col-list" id="riCollectionList"></ol>
+        </section>
       </div>
     </div>
     <footer class="colophon">
@@ -354,24 +352,9 @@
       </div>
       <dl class="about-credit">
         <div class="about-credit-full">
-            <div class="about-credit-seal">01</div>
             <div class="about-credit-info">
                 <dt class="about-credit-role">Research &amp; Development</dt>
                 <dd class="about-credit-name">TUKL NUST DLL Lab</dd>
-            </div>
-        </div>
-        <div class="about-credit-half">
-            <div class="about-credit-seal">02</div>
-            <div class="about-credit-info">
-                <dt class="about-credit-role">Supervisor</dt>
-                <dd class="about-credit-name">Dr. Adnan-ul-Hassan</dd>
-            </div>
-        </div>
-        <div class="about-credit-half">
-            <div class="about-credit-seal">03</div>
-            <div class="about-credit-info">
-                <dt class="about-credit-role">Developer</dt>
-                <dd class="about-credit-name">Umar Hayat Ali</dd>
             </div>
         </div>
       </dl>
@@ -686,6 +669,6 @@
   </div>
 </div>
 
-<script src="app.js?v=2.7.0"></script>
+<script src="app.js?v=2.7.1"></script>
 </body>
 </html>

@@ -210,9 +210,34 @@ document.addEventListener('DOMContentLoaded', () => {
                   // Restore dropdown selection if page was refreshed
                   const savedBook = sessionStorage.getItem('searchBook');
                   if (savedBook) searchBookSelect.value = savedBook;
+                  renderCollection(data.books);
               }
           })
           .catch(e => console.log('Could not load books'));
+  }
+
+  // The welcome panel lists the volumes themselves; choosing one opens it at its first page
+  function renderCollection(books) {
+      const box = document.getElementById('riCollection'), list = document.getElementById('riCollectionList');
+      if (!box || !list || !books.length) return;
+      list.textContent = '';
+      books.forEach((b, i) => {
+          const li = document.createElement('li');
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'ri-col-item';
+          const n = document.createElement('span'); n.className = 'ri-col-n'; n.textContent = String(i + 1).padStart(2, '0');
+          const t = document.createElement('span'); t.className = 'ri-col-title'; t.textContent = b.replace(/_/g, ' ');
+          const go = document.createElement('span'); go.className = 'ri-col-go'; go.textContent = 'Open';
+          btn.append(n, t, go);
+          btn.addEventListener('click', () => {
+              searchBookSelect.value = b; searchInput.value = '';
+              if (searchPageInput) searchPageInput.value = '1';
+              executeSearch();
+          });
+          li.appendChild(btn); list.appendChild(li);
+      });
+      document.getElementById('riCollectionCount').textContent = `${books.length} volume${books.length === 1 ? '' : 's'}`;
+      box.hidden = false;
   }
 
   searchBtn.addEventListener('click', executeSearch);
@@ -1731,7 +1756,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
         const res = await fetch(API_BASE_URL + '/api/edits/suggest', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { ...(window.userHeaders ? window.userHeaders() : NGROK_HEADERS), 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
         if(res.ok) {
